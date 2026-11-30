@@ -11,7 +11,15 @@ DuckyCH552/
     drivers/
 ```
 
-## Run
+## Download (Windows EXE)
+
+GitHub Actions builds an EXE on every push to `main` and publishes it under
+[**Releases**](https://github.com/vdztvboven-cpu/DuckyCH552/releases).
+
+- Push to `main` → prerelease tag `build-<sha>`
+- Tag `v1.0.0` (etc.) → full release with that version
+
+## Run from source
 
 ```bash
 pip install pyusb
@@ -27,9 +35,10 @@ python ducky_ch552.py
 
 ## Windows drivers
 
-BOOT device (VID 4348 / 1A86, PID 55E0). Prefer the WCH/ch55xduino upload tool (used by Upload). For the pyusb fallback: Zadig → **libusb-win32**.
+BOOT device (VID 4348 / 1A86, PID 55E0). Prefer the WCH/ch55xduino upload tool (used by Upload).
+For the pyusb fallback: Zadig → **libusb-win32**.
 
-## Build EXE (Windows)
+## Build EXE locally
 
 ```bat
 build_exe.bat
