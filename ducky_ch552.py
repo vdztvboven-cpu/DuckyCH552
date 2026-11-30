@@ -27,7 +27,7 @@ from urllib.request import Request, urlopen, urlretrieve  # noqa: F401
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.3.2"
 GITHUB_REPO = "vdztvboven-cpu/DuckyCH552"
 GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ZADIG_URL = "https://zadig.akeo.ie/"
@@ -693,40 +693,46 @@ ENTER"""
 
 THEMES = {
     "light": {
-        "bg": "#f3f1ec", "fg": "#1d2320", "panel": "#ffffff", "muted": "#5d665f",
-        "accent": "#0b6b4f", "text_bg": "#ffffff", "text_fg": "#1d2320",
-        "log_bg": "#0f1a14", "log_fg": "#cdeed9",
-        "kw": "#0b6b4f", "str": "#9a5b00", "cmt": "#5d665f", "num": "#1d4ed8", "err": "#b91c1c",
+        "bg": "#e6e9e6", "fg": "#121614", "panel": "#d4d9d5", "muted": "#556058",
+        "accent": "#0c7a58", "on_accent": "#f3fff8", "line": "#c3cac5",
+        "text_bg": "#141816", "text_fg": "#e8f2eb",
+        "log_bg": "#0e1210", "log_fg": "#b7d4c4",
+        "kw": "#7dcea0", "str": "#e7c07b", "cmt": "#7d8a82", "num": "#8eb6ff", "err": "#ff6b6b",
     },
     "dark": {
-        "bg": "#141916", "fg": "#e6ece7", "panel": "#1c231f", "muted": "#9aa69d",
-        "accent": "#4cc38f", "text_bg": "#0c110e", "text_fg": "#e6ece7",
-        "log_bg": "#0c110e", "log_fg": "#cdeed9",
-        "kw": "#4cc38f", "str": "#e0a24a", "cmt": "#6b7a70", "num": "#7db7ff", "err": "#f87171",
+        "bg": "#101412", "fg": "#e8eee9", "panel": "#1b221e", "muted": "#8b9a90",
+        "accent": "#3dce8f", "on_accent": "#042016", "line": "#2a342e",
+        "text_bg": "#0b0e0c", "text_fg": "#e7f0ea",
+        "log_bg": "#080a09", "log_fg": "#9dccb4",
+        "kw": "#5ee0a0", "str": "#f0c36a", "cmt": "#6d7c73", "num": "#8ec5ff", "err": "#ff7b72",
     },
     "nord": {
         "bg": "#2e3440", "fg": "#eceff4", "panel": "#3b4252", "muted": "#88c0d0",
-        "accent": "#88c0d0", "text_bg": "#2e3440", "text_fg": "#eceff4",
-        "log_bg": "#232831", "log_fg": "#a3be8c",
+        "accent": "#88c0d0", "on_accent": "#2e3440", "line": "#434c5e",
+        "text_bg": "#242933", "text_fg": "#eceff4",
+        "log_bg": "#1c2028", "log_fg": "#a3be8c",
         "kw": "#81a1c1", "str": "#a3be8c", "cmt": "#616e88", "num": "#b48ead", "err": "#bf616a",
     },
     "monokai": {
-        "bg": "#272822", "fg": "#f8f8f2", "panel": "#3e3d32", "muted": "#75715e",
-        "accent": "#a6e22e", "text_bg": "#272822", "text_fg": "#f8f8f2",
-        "log_bg": "#1e1f1c", "log_fg": "#e6db74",
+        "bg": "#1e1f1c", "fg": "#f8f8f2", "panel": "#2d2e2a", "muted": "#75715e",
+        "accent": "#a6e22e", "on_accent": "#1e1f1c", "line": "#3e3d32",
+        "text_bg": "#171814", "text_fg": "#f8f8f2",
+        "log_bg": "#121310", "log_fg": "#e6db74",
         "kw": "#f92672", "str": "#e6db74", "cmt": "#75715e", "num": "#ae81ff", "err": "#f92672",
     },
     "solarized": {
-        "bg": "#fdf6e3", "fg": "#657b83", "panel": "#eee8d5", "muted": "#93a1a1",
-        "accent": "#268bd2", "text_bg": "#fdf6e3", "text_fg": "#657b83",
-        "log_bg": "#002b36", "log_fg": "#93a1a1",
-        "kw": "#268bd2", "str": "#2aa198", "cmt": "#93a1a1", "num": "#d33682", "err": "#dc322f",
+        "bg": "#eee8d5", "fg": "#073642", "panel": "#e4dcc4", "muted": "#657b83",
+        "accent": "#268bd2", "on_accent": "#fdf6e3", "line": "#d6ccb0",
+        "text_bg": "#002b36", "text_fg": "#eee8d5",
+        "log_bg": "#00212b", "log_fg": "#93a1a1",
+        "kw": "#268bd2", "str": "#2aa198", "cmt": "#586e75", "num": "#d33682", "err": "#dc322f",
     },
     "evil": {
-        "bg": "#0a0f0a", "fg": "#33ff66", "panel": "#0d1a0d", "muted": "#1a8f3c",
-        "accent": "#33ff66", "text_bg": "#000000", "text_fg": "#33ff66",
-        "log_bg": "#000000", "log_fg": "#33ff66",
-        "kw": "#00ff88", "str": "#9aff9a", "cmt": "#1a5c2e", "num": "#66ffcc", "err": "#ff3333",
+        "bg": "#050805", "fg": "#b6ffc9", "panel": "#0c140c", "muted": "#3d8f55",
+        "accent": "#39ff78", "on_accent": "#041208", "line": "#163016",
+        "text_bg": "#000000", "text_fg": "#c8ffd4",
+        "log_bg": "#000000", "log_fg": "#7dff9a",
+        "kw": "#39ff78", "str": "#d6ffb0", "cmt": "#2f6b40", "num": "#7dffe0", "err": "#ff4d4d",
     },
 }
 
@@ -786,7 +792,10 @@ class App(tk.Tk):
         self.layout_var = tk.StringVar(value=self.cfg.get("layout", "us"))
         self.key_delay = tk.IntVar(value=int(self.cfg.get("key_delay", 2)))
         self.boot_delay = tk.IntVar(value=int(self.cfg.get("boot_delay", 500)))
-        self.theme_var = tk.StringVar(value=self.cfg.get("theme", "light"))
+        saved_theme = self.cfg.get("theme", "dark")
+        if saved_theme == "light":
+            saved_theme = "dark"
+        self.theme_var = tk.StringVar(value=saved_theme)
         self.status_var = tk.StringVar(value="Ready")
         self.device_var = tk.StringVar(value="Device: …")
         self.progress_var = tk.DoubleVar(value=0)
@@ -814,20 +823,21 @@ class App(tk.Tk):
         except tk.TclError:
             pass
 
-        top = ttk.Frame(self, padding=10)
+        top = ttk.Frame(self, padding=(16, 14))
         top.pack(fill=tk.BOTH, expand=True)
         self._main = top
 
         hdr = ttk.Frame(top)
         hdr.pack(fill=tk.X)
-        ttk.Label(hdr, text="DuckyCH552", font=("", 16, "bold")).pack(side=tk.LEFT)
-        ttk.Label(hdr, text=f"v{APP_VERSION}", foreground="#888").pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(hdr, text="Settings…", command=self.open_settings).pack(side=tk.RIGHT)
+        ttk.Label(hdr, text="DuckyCH552", style="Title.TLabel").pack(side=tk.LEFT)
+        ttk.Label(hdr, text=f"   v{APP_VERSION}", style="Muted.TLabel").pack(side=tk.LEFT)
+        ttk.Button(hdr, text="Settings", command=self.open_settings).pack(side=tk.RIGHT)
 
         ttk.Label(
             top,
-            text="Paste DuckyScript → put CH552 in BOOT → Upload.",
-        ).pack(anchor=tk.W, pady=(8, 4))
+            text="Paste DuckyScript   ·   BOOT mode   ·   Upload",
+            style="Muted.TLabel",
+        ).pack(anchor=tk.W, pady=(10, 8))
 
         self.script = scrolledtext.ScrolledText(
             top, height=16, wrap=tk.WORD, font=("Consolas", 11), undo=True, maxundo=-1, autoseparators=True
@@ -890,7 +900,7 @@ class App(tk.Tk):
 
         row = ttk.Frame(top)
         row.pack(fill=tk.X, pady=6)
-        self.upload_btn = ttk.Button(row, text="Upload to CH552", command=self.upload)
+        self.upload_btn = ttk.Button(row, text="Upload", style="Accent.TButton", command=self.upload)
         self.upload_btn.pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(row, text="Check script", command=self.check_script).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(row, text="Save .ino…", command=self.save_ino).pack(side=tk.LEFT, padx=(0, 8))
@@ -909,26 +919,110 @@ class App(tk.Tk):
         ttk.Label(top, textvariable=self.status_var).pack(anchor=tk.W, pady=(4, 0))
 
     def _apply_theme(self, name: str) -> None:
-        t = THEMES.get(name, THEMES["light"])
+        t = THEMES.get(name, THEMES["dark"])
         self.configure(bg=t["bg"])
         style = self._style
-        style.configure(".", background=t["bg"], foreground=t["fg"])
+        on = t.get("on_accent", "#04140e")
+        style.configure(".", background=t["bg"], foreground=t["fg"], font=("Segoe UI", 10))
         style.configure("TFrame", background=t["bg"])
         style.configure("TLabel", background=t["bg"], foreground=t["fg"])
-        style.configure("TButton", background=t["panel"], foreground=t["fg"])
-        style.configure("TCombobox", fieldbackground=t["text_bg"], foreground=t["text_fg"])
-        style.configure("TSpinbox", fieldbackground=t["text_bg"], foreground=t["text_fg"])
+        style.configure("Muted.TLabel", background=t["bg"], foreground=t["muted"])
+        style.configure("Title.TLabel", background=t["bg"], foreground=t["fg"], font=("Segoe UI", 16, "bold"))
+        style.configure(
+            "TButton",
+            background=t["panel"],
+            foreground=t["fg"],
+            borderwidth=0,
+            focusthickness=0,
+            padding=(10, 6),
+            font=("Segoe UI", 10),
+        )
+        style.map(
+            "TButton",
+            background=[("active", t["line"]), ("pressed", t["accent"])],
+            foreground=[("pressed", on)],
+        )
+        style.configure(
+            "Accent.TButton",
+            background=t["accent"],
+            foreground=on,
+            borderwidth=0,
+            focusthickness=0,
+            padding=(14, 7),
+            font=("Segoe UI", 10, "bold"),
+        )
+        style.map(
+            "Accent.TButton",
+            background=[("active", t["fg"]), ("pressed", t["fg"])],
+            foreground=[("active", t["bg"]), ("pressed", t["bg"])],
+        )
+        style.configure(
+            "TCheckbutton",
+            background=t["bg"],
+            foreground=t["fg"],
+            font=("Segoe UI", 10),
+        )
+        style.map("TCheckbutton", background=[("active", t["bg"])])
+        style.configure(
+            "TCombobox",
+            fieldbackground=t["panel"],
+            background=t["panel"],
+            foreground=t["fg"],
+            arrowcolor=t["fg"],
+            borderwidth=0,
+            padding=4,
+        )
+        style.configure(
+            "TSpinbox",
+            fieldbackground=t["panel"],
+            background=t["panel"],
+            foreground=t["fg"],
+            arrowcolor=t["fg"],
+            borderwidth=0,
+        )
         style.configure("TLabelframe", background=t["bg"], foreground=t["fg"])
-        style.configure("Horizontal.TProgressbar", background=t["accent"])
+        style.configure(
+            "Horizontal.TProgressbar",
+            background=t["accent"],
+            troughcolor=t["panel"],
+            borderwidth=0,
+            thickness=6,
+        )
         try:
-            self.script.configure(bg=t["text_bg"], fg=t["text_fg"], insertbackground=t["text_fg"])
-            self.log.configure(bg=t["log_bg"], fg=t["log_fg"], insertbackground=t["log_fg"])
+            self.script.configure(
+                bg=t["text_bg"],
+                fg=t["text_fg"],
+                insertbackground=t["accent"],
+                selectbackground=t["accent"],
+                selectforeground=on,
+                relief="flat",
+                borderwidth=0,
+                highlightthickness=1,
+                highlightbackground=t.get("line", t["panel"]),
+                highlightcolor=t["accent"],
+                padx=12,
+                pady=10,
+                font=("Consolas", 12),
+            )
+            self.log.configure(
+                bg=t["log_bg"],
+                fg=t["log_fg"],
+                insertbackground=t["log_fg"],
+                relief="flat",
+                borderwidth=0,
+                highlightthickness=1,
+                highlightbackground=t.get("line", t["panel"]),
+                highlightcolor=t["accent"],
+                padx=10,
+                pady=8,
+                font=("Consolas", 9),
+            )
             self.script.tag_configure("kw", foreground=t.get("kw", t["accent"]))
             self.script.tag_configure("str", foreground=t.get("str", t["muted"]))
             self.script.tag_configure("cmt", foreground=t.get("cmt", t["muted"]))
             self.script.tag_configure("num", foreground=t.get("num", t["fg"]))
             self.script.tag_configure("err", foreground=t.get("err", "#f00"), underline=True)
-            self.script.tag_configure("match", background=t.get("accent", "#0b6b4f"), foreground=t["text_bg"])
+            self.script.tag_configure("match", background=t["accent"], foreground=on)
             self._highlight_all()
         except Exception:
             pass
