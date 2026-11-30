@@ -1,0 +1,10 @@
+# Toolchain (downloaded on first run)
+tools/compiler/arduino-cli/
+tools/compiler/arduino-data/
+__pycache__/
+*.pyc
+dist/
+build/
+*.spec
+ducky_ch552_config.json
+.DS_Store

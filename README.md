@@ -1,2 +1,46 @@
 # DuckyCH552
-Simple DuckyScript → CH552 converter: paste script, Upload (compile + flash with ch55xduino)
+
+Simple app: **paste DuckyScript → Upload** to a CH552 (convert + compile with ch55xduino + flash).
+
+```
+DuckyCH552/
+  ducky_ch552.py
+  tools/
+    compiler/             # installs arduino-cli + CH55xDuino on first launch
+    flasher/              # optional pyusb ISP fallback
+    drivers/
+```
+
+## Run
+
+```bash
+pip install pyusb
+python ducky_ch552.py
+```
+
+1. First launch installs the compiler (one-time, needs internet).
+2. Paste DuckyScript.
+3. Put CH552 in **BOOT** mode.
+4. Press **Upload**.
+
+**Settings…** = reinstall toolchain, open Zadig, detect chip.
+
+## Windows drivers
+
+BOOT device (VID 4348 / 1A86, PID 55E0). Prefer the WCH/ch55xduino upload tool (used by Upload). For the pyusb fallback: Zadig → **libusb-win32**.
+
+## Build EXE (Windows)
+
+```bat
+build_exe.bat
+```
+
+Toolchain data installs next to the EXE under `tools/compiler/` (not fully embedded).
+
+## Manual CLI
+
+```bash
+python tools/compiler/setup_ch55xduino.py
+python tools/compiler/compile_sketch.py /path/to/sketch --out /path/to/out
+python tools/compiler/flash_firmware.py /path/to/out/*.hex
+```
