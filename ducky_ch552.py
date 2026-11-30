@@ -27,7 +27,7 @@ from urllib.request import Request, urlopen, urlretrieve  # noqa: F401
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.3.1"
 GITHUB_REPO = "vdztvboven-cpu/DuckyCH552"
 GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ZADIG_URL = "https://zadig.akeo.ie/"
@@ -431,6 +431,76 @@ def validate_script(src: str) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+
+def estimate_runtime_ms(src: str, key_delay: int = 2, boot_delay: int = 500) -> tuple[int, str]:
+    """Rough payload runtime on target after USB enum (ms)."""
+    total = int(boot_delay)
+    default_delay = 0
+    last_action_ms = 0
+    keystrokes = 0
+    for raw in src.splitlines():
+        line = raw.lstrip()
+        if not line.strip():
+            continue
+        m = re.match(r"^(\S+)(?: (.*))?$", line)
+        if not m:
+            continue
+        cmd, arg = m.group(1).upper(), m.group(2) or ""
+        if cmd == "REM":
+            continue
+        if cmd in ("DEFAULT_DELAY", "DEFAULTDELAY"):
+            try:
+                default_delay = int(arg)
+            except ValueError:
+                default_delay = 0
+            continue
+        if cmd == "DELAY":
+            try:
+                d = int(arg)
+            except ValueError:
+                d = 0
+            total += d
+            last_action_ms = d
+            continue
+        if cmd == "REPEAT":
+            try:
+                count = int(arg) or 1
+            except ValueError:
+                count = 1
+            total += last_action_ms * count
+            continue
+        if cmd in ("STRING", "STRINGLN"):
+            n = len(re.sub(r"[^\x20-\x7e]", "", arg))
+            if cmd == "STRINGLN":
+                n += 1
+            # each key: key_delay press + key_delay release (+ optional default_delay)
+            step = n * (2 * key_delay) + (default_delay if default_delay else 0)
+            total += step
+            last_action_ms = step
+            keystrokes += n
+            continue
+        # key combo
+        parts = line.strip().split()
+        reps = 1
+        if parts and parts[-1].isdigit():
+            try:
+                reps = int(parts[-1]) or 1
+            except ValueError:
+                pass
+        step = reps * (2 * key_delay + (default_delay if default_delay else 0))
+        total += step
+        last_action_ms = step
+        keystrokes += reps
+    # human-readable
+    sec = total / 1000.0
+    if sec < 60:
+        human = f"~{sec:.1f}s"
+    else:
+        human = f"~{int(sec // 60)}m {int(sec % 60)}s"
+    detail = f"{human} ({total} ms, ~{keystrokes} keys)"
+    return total, detail
+
+
 def convert(src: str, layout: str = "us", key_delay: int = 2, boot_delay: int = 500):
     mods, keys, warn = [], [], []
     default_delay = 0
@@ -623,28 +693,83 @@ ENTER"""
 
 THEMES = {
     "light": {
-        "bg": "#f3f1ec",
-        "fg": "#1d2320",
-        "panel": "#ffffff",
-        "muted": "#5d665f",
-        "accent": "#0b6b4f",
-        "text_bg": "#ffffff",
-        "text_fg": "#1d2320",
-        "log_bg": "#0f1a14",
-        "log_fg": "#cdeed9",
+        "bg": "#f3f1ec", "fg": "#1d2320", "panel": "#ffffff", "muted": "#5d665f",
+        "accent": "#0b6b4f", "text_bg": "#ffffff", "text_fg": "#1d2320",
+        "log_bg": "#0f1a14", "log_fg": "#cdeed9",
+        "kw": "#0b6b4f", "str": "#9a5b00", "cmt": "#5d665f", "num": "#1d4ed8", "err": "#b91c1c",
     },
     "dark": {
-        "bg": "#141916",
-        "fg": "#e6ece7",
-        "panel": "#1c231f",
-        "muted": "#9aa69d",
-        "accent": "#4cc38f",
-        "text_bg": "#0c110e",
-        "text_fg": "#e6ece7",
-        "log_bg": "#0c110e",
-        "log_fg": "#cdeed9",
+        "bg": "#141916", "fg": "#e6ece7", "panel": "#1c231f", "muted": "#9aa69d",
+        "accent": "#4cc38f", "text_bg": "#0c110e", "text_fg": "#e6ece7",
+        "log_bg": "#0c110e", "log_fg": "#cdeed9",
+        "kw": "#4cc38f", "str": "#e0a24a", "cmt": "#6b7a70", "num": "#7db7ff", "err": "#f87171",
+    },
+    "nord": {
+        "bg": "#2e3440", "fg": "#eceff4", "panel": "#3b4252", "muted": "#88c0d0",
+        "accent": "#88c0d0", "text_bg": "#2e3440", "text_fg": "#eceff4",
+        "log_bg": "#232831", "log_fg": "#a3be8c",
+        "kw": "#81a1c1", "str": "#a3be8c", "cmt": "#616e88", "num": "#b48ead", "err": "#bf616a",
+    },
+    "monokai": {
+        "bg": "#272822", "fg": "#f8f8f2", "panel": "#3e3d32", "muted": "#75715e",
+        "accent": "#a6e22e", "text_bg": "#272822", "text_fg": "#f8f8f2",
+        "log_bg": "#1e1f1c", "log_fg": "#e6db74",
+        "kw": "#f92672", "str": "#e6db74", "cmt": "#75715e", "num": "#ae81ff", "err": "#f92672",
+    },
+    "solarized": {
+        "bg": "#fdf6e3", "fg": "#657b83", "panel": "#eee8d5", "muted": "#93a1a1",
+        "accent": "#268bd2", "text_bg": "#fdf6e3", "text_fg": "#657b83",
+        "log_bg": "#002b36", "log_fg": "#93a1a1",
+        "kw": "#268bd2", "str": "#2aa198", "cmt": "#93a1a1", "num": "#d33682", "err": "#dc322f",
+    },
+    "evil": {
+        "bg": "#0a0f0a", "fg": "#33ff66", "panel": "#0d1a0d", "muted": "#1a8f3c",
+        "accent": "#33ff66", "text_bg": "#000000", "text_fg": "#33ff66",
+        "log_bg": "#000000", "log_fg": "#33ff66",
+        "kw": "#00ff88", "str": "#9aff9a", "cmt": "#1a5c2e", "num": "#66ffcc", "err": "#ff3333",
     },
 }
+
+# DuckyScript keywords / autocomplete
+DS_KEYWORDS = [
+    "REM", "DEFAULT_DELAY", "DEFAULTDELAY", "DELAY", "STRING", "STRINGLN", "REPEAT",
+    "ENTER", "ESCAPE", "ESC", "TAB", "SPACE", "BACKSPACE", "DELETE", "DEL",
+    "HOME", "END", "PAGEUP", "PAGEDOWN", "UP", "DOWN", "LEFT", "RIGHT",
+    "UPARROW", "DOWNARROW", "LEFTARROW", "RIGHTARROW",
+    "CTRL", "CONTROL", "SHIFT", "ALT", "GUI", "WINDOWS", "COMMAND",
+    "RCTRL", "RSHIFT", "RALT", "CAPSLOCK", "PRINTSCREEN", "SCROLLLOCK", "PAUSE", "INSERT", "MENU",
+    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+]
+
+SNIPPETS = {
+    "gui-r": "GUI r\nDELAY 500\n",
+    "notepad": "GUI r\nDELAY 500\nSTRING notepad\nENTER\nDELAY 800\n",
+    "cmd": "GUI r\nDELAY 500\nSTRING cmd\nENTER\nDELAY 800\n",
+    "powershell": "GUI r\nDELAY 500\nSTRING powershell\nENTER\nDELAY 1000\n",
+    "rickroll": "GUI r\nDELAY 500\nSTRING https://www.youtube.com/watch?v=dQw4w9WgXcQ\nENTER\n",
+    "save-desktop": "CTRL s\nDELAY 400\n",
+    "select-all": "CTRL a\n",
+    "copy": "CTRL c\n",
+    "paste": "CTRL v\n",
+}
+
+DOC_TEMPLATE = """REM Title: 
+REM Author: 
+REM Description: 
+REM Target: Windows / macOS / Linux
+REM Layout: us
+REM
+"""
+
+TIPS = [
+    (r"^STRING\s+$", "Empty STRING does nothing — add text after STRING."),
+    (r"^DELAY\s+0\s*$", "DELAY 0 is a no-op."),
+    (r"^DELAY\s+(\d{5,})", "Very large DELAY — target may look frozen."),
+    (r"^REPEAT\b", "REPEAT needs a prior key/STRING/DELAY action."),
+    (r"^STRING\s+.*[\"']", "Quotes in STRING are typed as characters."),
+    (r"GUI\s+r", "GUI r opens Run dialog on Windows."),
+    (r"^DEFAULT_DELAY\s+0", "DEFAULT_DELAY 0 disables inter-command delays."),
+]
 
 
 # ---------------------------------------------------------------------------
@@ -665,10 +790,20 @@ class App(tk.Tk):
         self.status_var = tk.StringVar(value="Ready")
         self.device_var = tk.StringVar(value="Device: …")
         self.progress_var = tk.DoubleVar(value=0)
+        self.runtime_var = tk.StringVar(value="Runtime: —")
+        self.tip_var = tk.StringVar(value="")
+        self.live_issues_var = tk.StringVar(value="")
+        self._ac_win = None
+        self._highlight_job = None
+        self._live_job = None
+        self.auto_upload_var = tk.BooleanVar(value=bool(self.cfg.get("auto_upload", False)))
+        self.portable_var = tk.BooleanVar(value=bool(self.cfg.get("portable", True)))
         self._busy = False
+        self._was_boot = False
         self._build()
         self._apply_theme(self.theme_var.get())
         self.after(200, self._first_launch_check)
+        self.after(600, self._maybe_tour)
         self.after(400, self._poll_device)
         self.after(1500, self._maybe_check_update)
 
@@ -694,9 +829,31 @@ class App(tk.Tk):
             text="Paste DuckyScript → put CH552 in BOOT → Upload.",
         ).pack(anchor=tk.W, pady=(8, 4))
 
-        self.script = scrolledtext.ScrolledText(top, height=16, wrap=tk.WORD, font=("Consolas", 11))
+        self.script = scrolledtext.ScrolledText(
+            top, height=16, wrap=tk.WORD, font=("Consolas", 11), undo=True, maxundo=-1, autoseparators=True
+        )
         self.script.pack(fill=tk.BOTH, expand=True)
         self.script.insert("1.0", DEFAULT_SCRIPT)
+        try:
+            self.script.edit_reset()
+        except tk.TclError:
+            pass
+        self.script.bind("<KeyRelease>", self._on_script_key)
+        self.script.bind("<Tab>", self._on_tab_complete)
+        self.script.bind("<Control-space>", self._on_tab_complete)
+        self.script.bind("<<Modified>>", self._on_modified)
+        self.script.bind("<Control-z>", self._undo)
+        self.script.bind("<Control-Z>", self._undo)
+        self.script.bind("<Control-y>", self._redo)
+        self.script.bind("<Control-Y>", self._redo)
+        self.script.bind("<Control-Shift-z>", self._redo)
+        self.script.bind("<Control-Shift-Z>", self._redo)
+        self.after(100, self._update_runtime)
+        try:
+            self.key_delay.trace_add("write", lambda *_: self._update_runtime())
+            self.boot_delay.trace_add("write", lambda *_: self._update_runtime())
+        except Exception:
+            pass
 
         opts = ttk.Frame(top)
         opts.pack(fill=tk.X, pady=6)
@@ -718,13 +875,29 @@ class App(tk.Tk):
         )
         ttk.Label(opts, textvariable=self.device_var).pack(side=tk.RIGHT)
 
+        meta = ttk.Frame(top)
+        meta.pack(fill=tk.X, pady=(0, 4))
+        ttk.Label(meta, textvariable=self.runtime_var).pack(side=tk.LEFT)
+        ttk.Checkbutton(
+            meta,
+            text="Auto-upload when BOOT detected",
+            variable=self.auto_upload_var,
+            command=self._save_auto_upload,
+        ).pack(side=tk.RIGHT)
+
+        ttk.Label(top, textvariable=self.tip_var, wraplength=800).pack(anchor=tk.W)
+        ttk.Label(top, textvariable=self.live_issues_var, wraplength=800).pack(anchor=tk.W)
+
         row = ttk.Frame(top)
         row.pack(fill=tk.X, pady=6)
         self.upload_btn = ttk.Button(row, text="Upload to CH552", command=self.upload)
         self.upload_btn.pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(row, text="Check script", command=self.check_script).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(row, text="Save .ino…", command=self.save_ino).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(row, text="Open script…", command=self.open_script).pack(side=tk.LEFT)
+        ttk.Button(row, text="Open script…", command=self.open_script).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(row, text="New + template", command=self.new_with_template).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(row, text="Snippets ▾", command=self.show_snippets_menu).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(row, text="Export zip…", command=self.export_zip).pack(side=tk.LEFT)
 
         prog = ttk.Frame(top)
         prog.pack(fill=tk.X, pady=(4, 0))
@@ -750,6 +923,13 @@ class App(tk.Tk):
         try:
             self.script.configure(bg=t["text_bg"], fg=t["text_fg"], insertbackground=t["text_fg"])
             self.log.configure(bg=t["log_bg"], fg=t["log_fg"], insertbackground=t["log_fg"])
+            self.script.tag_configure("kw", foreground=t.get("kw", t["accent"]))
+            self.script.tag_configure("str", foreground=t.get("str", t["muted"]))
+            self.script.tag_configure("cmt", foreground=t.get("cmt", t["muted"]))
+            self.script.tag_configure("num", foreground=t.get("num", t["fg"]))
+            self.script.tag_configure("err", foreground=t.get("err", "#f00"), underline=True)
+            self.script.tag_configure("match", background=t.get("accent", "#0b6b4f"), foreground=t["text_bg"])
+            self._highlight_all()
         except Exception:
             pass
         self.theme_var.set(name)
@@ -771,15 +951,40 @@ class App(tk.Tk):
     def _set_progress(self, v: float) -> None:
         self.after(0, lambda: self.progress_var.set(v))
 
+
+    def _save_auto_upload(self) -> None:
+        self.cfg["auto_upload"] = bool(self.auto_upload_var.get())
+        save_config(self.cfg)
+
+    def _update_runtime(self) -> None:
+        try:
+            kd = int(self.key_delay.get())
+            bd = int(self.boot_delay.get())
+        except Exception:
+            kd, bd = 2, 500
+        src = self.script.get("1.0", tk.END)
+        _, detail = estimate_runtime_ms(src, kd, bd)
+        self.runtime_var.set(f"Est. runtime: {detail}")
+
     def _poll_device(self) -> None:
         def work() -> None:
             ok, msg = bootloader_present()
             label = f"Device: {msg}"
-            color_note = "ready" if ok else "wait"
             self.after(0, lambda: self.device_var.set(label))
+            # Auto-upload on rising edge of BOOT detection
+            if ok and not self._was_boot and self.auto_upload_var.get() and not self._busy:
+                self._was_boot = True
+                self.after(0, self._auto_upload_trigger)
+            elif not ok:
+                self._was_boot = False
             self.after(1500, self._poll_device)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _auto_upload_trigger(self) -> None:
+        self._log("BOOT detected — auto-upload starting…")
+        self.upload()
+
 
     def _maybe_check_update(self) -> None:
         if self.cfg.get("skip_update_check"):
@@ -836,17 +1041,33 @@ class App(tk.Tk):
         ttk.Button(f, text="Check for updates", command=self.manual_update_check).pack(fill=tk.X, pady=4)
 
         ttk.Separator(f).pack(fill=tk.X, pady=10)
+        ttk.Label(f, text="Portable mode", font=("", 11, "bold")).pack(anchor=tk.W)
+        ttk.Checkbutton(
+            f,
+            text="Keep all data next to the app (config + tools)",
+            variable=self.portable_var,
+            command=self._save_portable,
+        ).pack(anchor=tk.W, pady=4)
+        ttk.Label(
+            f,
+            text=f"Data folder:\n{ROOT}",
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W, pady=(0, 6))
+
+        ttk.Separator(f).pack(fill=tk.X, pady=10)
         ttk.Label(f, text="Theme", font=("", 11, "bold")).pack(anchor=tk.W)
         theme_row = ttk.Frame(f)
         theme_row.pack(fill=tk.X, pady=4)
-        ttk.Radiobutton(
-            theme_row, text="Light", value="light", variable=self.theme_var,
-            command=lambda: self._apply_theme("light"),
-        ).pack(side=tk.LEFT, padx=(0, 12))
-        ttk.Radiobutton(
-            theme_row, text="Dark", value="dark", variable=self.theme_var,
-            command=lambda: self._apply_theme("dark"),
+        ttk.Combobox(
+            theme_row,
+            textvariable=self.theme_var,
+            values=list(THEMES.keys()),
+            state="readonly",
+            width=12,
         ).pack(side=tk.LEFT)
+        ttk.Button(theme_row, text="Apply", command=lambda: self._apply_theme(self.theme_var.get())).pack(
+            side=tk.LEFT, padx=8
+        )
 
         ttk.Separator(f).pack(fill=tk.X, pady=10)
         ttk.Label(
@@ -856,6 +1077,20 @@ class App(tk.Tk):
             justify=tk.LEFT,
         ).pack(anchor=tk.W)
         ttk.Label(f, text=f"Version {APP_VERSION} · {GITHUB_REPO}").pack(anchor=tk.W, pady=(12, 0))
+
+    def _save_portable(self) -> None:
+        self.cfg["portable"] = bool(self.portable_var.get())
+        save_config(self.cfg)
+        # Marker file for portable installs
+        marker = ROOT / "portable.txt"
+        try:
+            if self.portable_var.get():
+                marker.write_text("DuckyCH552 portable mode\n", encoding="utf-8")
+            elif marker.is_file():
+                marker.unlink()
+        except OSError:
+            pass
+        self._log(f"Portable mode {'ON' if self.portable_var.get() else 'OFF'} → {ROOT}")
 
     def manual_update_check(self) -> None:
         def work() -> None:
@@ -894,7 +1129,358 @@ class App(tk.Tk):
         self.device_var.set(f"Device: {msg}")
         messagebox.showinfo("Detect", msg if ok else msg + "\n\nHold BOOT, plug USB / reset.")
 
+
+    def _maybe_tour(self) -> None:
+        if self.cfg.get("tour_done"):
+            return
+        if messagebox.askyesno(
+            "Product tour",
+            "Welcome to DuckyCH552!\n\nTake a 30-second tour of the editor features?",
+        ):
+            self._run_tour()
+        self.cfg["tour_done"] = True
+        save_config(self.cfg)
+
+    def _run_tour(self) -> None:
+        steps = [
+            ("Script editor", "Paste or write DuckyScript here. Keywords are highlighted; Tab autocompletes."),
+            ("Check & live issues", "Issues update as you type. Use Check script for a full report."),
+            ("Snippets", "Insert common patterns (GUI r, notepad, …) from the Snippets menu."),
+            ("Upload", "Put CH552 in BOOT mode (status turns ready), then Upload — or enable Auto-upload."),
+            ("Export zip", "Compile and save .hex/.bin + source as a zip without flashing."),
+            ("Settings", "Themes, portable mode, toolchain install, update check."),
+        ]
+        for title, body in steps:
+            messagebox.showinfo(f"Tour — {title}", body)
+
+    def _on_modified(self, event=None) -> None:
+        try:
+            self.script.edit_modified(False)
+        except Exception:
+            pass
+        self._schedule_highlight()
+        self._schedule_live_check()
+
+    def _undo(self, event=None):
+        try:
+            self.script.edit_undo()
+        except tk.TclError:
+            pass
+        self._schedule_highlight()
+        self._schedule_live_check()
+        self._update_runtime()
+        return "break"
+
+    def _redo(self, event=None):
+        try:
+            self.script.edit_redo()
+        except tk.TclError:
+            pass
+        self._schedule_highlight()
+        self._schedule_live_check()
+        self._update_runtime()
+        return "break"
+
+    def _on_script_key(self, event=None) -> None:
+        self._update_runtime()
+        self._schedule_highlight()
+        self._schedule_live_check()
+        self._update_tip()
+        # Autocomplete after letter
+        if event and event.keysym in ("period",) or (event and len(event.keysym) == 1):
+            pass
+
+    def _schedule_highlight(self) -> None:
+        if self._highlight_job:
+            try:
+                self.after_cancel(self._highlight_job)
+            except Exception:
+                pass
+        self._highlight_job = self.after(120, self._highlight_all)
+
+    def _schedule_live_check(self) -> None:
+        if self._live_job:
+            try:
+                self.after_cancel(self._live_job)
+            except Exception:
+                pass
+        self._live_job = self.after(400, self._live_check)
+
+    def _highlight_all(self) -> None:
+        text = self.script
+        for tag in ("kw", "str", "cmt", "num", "err"):
+            text.tag_remove(tag, "1.0", tk.END)
+        content = text.get("1.0", tk.END)
+        for i, line in enumerate(content.splitlines(), start=1):
+            stripped = line.lstrip()
+            if stripped.upper().startswith("REM"):
+                text.tag_add("cmt", f"{i}.0", f"{i}.end")
+                continue
+            m = re.match(r"^(\s*)(\S+)", line)
+            if m:
+                start_col = len(m.group(1))
+                word = m.group(2)
+                if word.upper() in {k.upper() for k in DS_KEYWORDS}:
+                    text.tag_add("kw", f"{i}.{start_col}", f"{i}.{start_col + len(word)}")
+                if word.upper() in ("STRING", "STRINGLN"):
+                    rest = start_col + len(word)
+                    text.tag_add("str", f"{i}.{rest}", f"{i}.end")
+            for m in re.finditer(r"\b(\d+)\b", line):
+                text.tag_add("num", f"{i}.{m.start(1)}", f"{i}.{m.end(1)}")
+        # Bracket match at cursor
+        self._match_brackets()
+
+    def _match_brackets(self) -> None:
+        text = self.script
+        text.tag_remove("match", "1.0", tk.END)
+        try:
+            idx = text.index(tk.INSERT)
+        except Exception:
+            return
+        ch = text.get(idx) if False else None
+        # check char before cursor
+        try:
+            prev = text.get(f"{idx}-1c")
+        except Exception:
+            return
+        pairs = {"(": ")", "[": "]", "{": "}"}
+        inv = {v: k for k, v in pairs.items()}
+        if prev in pairs:
+            self._find_match(idx, prev, pairs[prev], +1)
+        elif prev in inv:
+            self._find_match(idx, prev, inv[prev], -1)
+
+    def _find_match(self, idx: str, opener: str, closer: str, direction: int) -> None:
+        text = self.script
+        content = text.get("1.0", tk.END)
+        # Convert index to offset
+        try:
+            row, col = map(int, str(text.index(f"{idx}-1c")).split("."))
+        except Exception:
+            return
+        lines = content.splitlines()
+        # flatten search
+        pos = sum(len(lines[i]) + 1 for i in range(row - 1)) + col
+        target_open = opener if direction > 0 else closer
+        target_close = closer if direction > 0 else opener
+        depth = 0
+        if direction > 0:
+            for i in range(pos, len(content)):
+                c = content[i]
+                if c == target_open:
+                    depth += 1
+                elif c == target_close:
+                    depth -= 1
+                    if depth == 0:
+                        # map i to index
+                        self._tag_offset(i)
+                        self._tag_offset(pos)
+                        return
+        else:
+            for i in range(pos, -1, -1):
+                c = content[i]
+                if c == target_open:
+                    depth += 1
+                elif c == target_close:
+                    depth -= 1
+                    if depth == 0:
+                        self._tag_offset(i)
+                        self._tag_offset(pos)
+                        return
+
+    def _tag_offset(self, offset: int) -> None:
+        text = self.script
+        content = text.get("1.0", tk.END)
+        row, col, n = 1, 0, 0
+        for ch in content:
+            if n == offset:
+                text.tag_add("match", f"{row}.{col}", f"{row}.{col+1}")
+                return
+            if ch == "\n":
+                row += 1
+                col = 0
+            else:
+                col += 1
+            n += 1
+
+    def _live_check(self) -> None:
+        src = self.script.get("1.0", tk.END)
+        errors, warnings = validate_script(src)
+        parts = []
+        if errors:
+            parts.append(f"{len(errors)} error(s)")
+        if warnings:
+            parts.append(f"{len(warnings)} warning(s)")
+        self.live_issues_var.set("Live: " + (", ".join(parts) if parts else "OK"))
+        # underline first error line roughly
+        self.script.tag_remove("err", "1.0", tk.END)
+        for e in errors[:5]:
+            m = re.search(r"Line (\d+)", e)
+            if m:
+                ln = int(m.group(1))
+                self.script.tag_add("err", f"{ln}.0", f"{ln}.end")
+
+    def _update_tip(self) -> None:
+        try:
+            line = self.script.get("insert linestart", "insert lineend")
+        except Exception:
+            self.tip_var.set("")
+            return
+        tip = ""
+        for pat, msg in TIPS:
+            if re.search(pat, line.strip(), re.I):
+                tip = "Tip: " + msg
+                break
+        self.tip_var.set(tip)
+
+    def _on_tab_complete(self, event=None):
+        text = self.script
+        try:
+            line_start = text.index("insert linestart")
+            pos = text.index(tk.INSERT)
+            prefix_line = text.get(line_start, pos)
+        except Exception:
+            return "break"
+        word = re.split(r"\s+", prefix_line.strip())[-1] if prefix_line.strip() else ""
+        word_u = word.upper()
+        matches = [k for k in DS_KEYWORDS if k.upper().startswith(word_u)] if word else list(DS_KEYWORDS[:12])
+        # snippet names
+        sn = [f"@{k}" for k in SNIPPETS if k.startswith(word.lower()) or not word]
+        matches = matches + sn
+        if not matches:
+            return "break"
+        if len(matches) == 1 or (word and matches[0].upper() == word_u):
+            self._insert_completion(word, matches[0])
+            return "break"
+        self._show_ac_list(matches, word)
+        return "break"
+
+    def _insert_completion(self, word: str, choice: str) -> None:
+        text = self.script
+        if choice.startswith("@"):
+            key = choice[1:]
+            snippet = SNIPPETS.get(key, "")
+            if word:
+                text.delete(f"insert-{len(word)}c", tk.INSERT)
+            text.insert(tk.INSERT, snippet)
+            # SNIPPETS already have real newlines in dict - fix
+            return
+        if word:
+            text.delete(f"insert-{len(word)}c", tk.INSERT)
+        text.insert(tk.INSERT, choice if choice.isupper() or choice in DS_KEYWORDS else choice)
+        self._highlight_all()
+
+    def _show_ac_list(self, matches: list, word: str) -> None:
+        if self._ac_win and self._ac_win.winfo_exists():
+            self._ac_win.destroy()
+        win = tk.Toplevel(self)
+        win.wm_overrideredirect(True)
+        self._ac_win = win
+        lb = tk.Listbox(win, height=min(10, len(matches)), font=("Consolas", 10))
+        lb.pack()
+        for m in matches[:40]:
+            lb.insert(tk.END, m)
+        try:
+            x, y, _, h = self.script.bbox(tk.INSERT)
+            bx = self.script.winfo_rootx() + x
+            by = self.script.winfo_rooty() + y + h
+            win.geometry(f"+{bx}+{by}")
+        except Exception:
+            pass
+
+        def choose(_e=None):
+            sel = lb.curselection()
+            if not sel:
+                return
+            choice = lb.get(sel[0])
+            win.destroy()
+            self._insert_completion(word, choice)
+
+        lb.bind("<Double-Button-1>", choose)
+        lb.bind("<Return>", choose)
+        lb.bind("<Escape>", lambda e: win.destroy())
+        lb.focus_set()
+
+    def show_snippets_menu(self) -> None:
+        menu = tk.Menu(self, tearoff=0)
+        for name in SNIPPETS:
+            menu.add_command(label=name, command=lambda n=name: self._insert_snippet(n))
+        try:
+            menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
+        finally:
+            menu.grab_release()
+
+    def _insert_snippet(self, name: str) -> None:
+        body = SNIPPETS.get(name, "")
+        self.script.edit_separator()
+        self.script.insert(tk.INSERT, body)
+        self.script.edit_separator()
+        self._highlight_all()
+        self._update_runtime()
+
+    def new_with_template(self) -> None:
+        if self.script.get("1.0", tk.END).strip():
+            if not messagebox.askyesno("New", "Replace current script with documentation template?"):
+                return
+        self.script.edit_separator()
+        self.script.delete("1.0", tk.END)
+        self.script.insert("1.0", DOC_TEMPLATE)
+        self.script.edit_separator()
+        self._highlight_all()
+        self._update_runtime()
+
+    def export_zip(self) -> None:
+        if not toolchain_ready():
+            messagebox.showwarning("Export", "Install the compiler first (Settings).")
+            return
+        dest = filedialog.asksaveasfilename(
+            defaultextension=".zip",
+            filetypes=[("Zip", "*.zip")],
+            initialfile="payload_export.zip",
+        )
+        if not dest:
+            return
+
+        def work() -> None:
+            try:
+                self._set_status("Export compile…")
+                self._set_progress(10)
+                ino = self._ino_text()
+                work_dir = Path(tempfile.mkdtemp(prefix="ch552_exp_"))
+                sketch = work_dir / "payload"
+                sketch.mkdir()
+                (sketch / "payload.ino").write_text(ino, encoding="utf-8")
+                attach_hid_keyboard_library(sketch)
+                out = work_dir / "out"
+                rc, out_txt = run_python_script(
+                    COMPILE_SCRIPT, [str(sketch), "--out", str(out)], timeout=300
+                )
+                if out_txt.strip():
+                    self._log(out_txt.strip())
+                if rc != 0:
+                    self._set_status("Export compile failed")
+                    self.after(0, lambda: messagebox.showerror("Export", "Compile failed"))
+                    return
+                import zipfile as zf
+                script_src = self.script.get("1.0", tk.END)
+                with zf.ZipFile(dest, "w", zf.ZIP_DEFLATED) as z:
+                    z.writestr("payload.txt", script_src)
+                    z.writestr("payload/payload.ino", ino)
+                    for p in out.rglob("*"):
+                        if p.is_file():
+                            z.write(p, arcname=f"firmware/{p.name}")
+                self._set_progress(100)
+                self._set_status("Export done")
+                self._log(f"Exported {dest}")
+                self.after(0, lambda: messagebox.showinfo("Export", f"Saved:\n{dest}"))
+            finally:
+                self._set_progress(0)
+
+        threading.Thread(target=work, daemon=True).start()
+
+
     def check_script(self) -> None:
+        self._update_runtime()
         src = self.script.get("1.0", tk.END)
         errors, warnings = validate_script(src)
         _, conv_warn = convert(
@@ -917,8 +1503,10 @@ class App(tk.Tk):
         path = filedialog.askopenfilename(filetypes=[("Text", "*.txt"), ("All", "*.*")])
         if not path:
             return
+        self.script.edit_separator()
         self.script.delete("1.0", tk.END)
         self.script.insert("1.0", Path(path).read_text(encoding="utf-8", errors="replace"))
+        self.script.edit_separator()
 
     def save_ino(self) -> None:
         src = self.script.get("1.0", tk.END)
