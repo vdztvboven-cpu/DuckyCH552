@@ -27,7 +27,7 @@ from urllib.request import Request, urlopen, urlretrieve  # noqa: F401
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.4.0"
 GITHUB_REPO = "vdztvboven-cpu/DuckyCH552"
 GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ZADIG_URL = "https://zadig.akeo.ie/"
@@ -883,11 +883,11 @@ class App(tk.Tk):
         ttk.Spinbox(opts, from_=0, to=5000, textvariable=self.boot_delay, width=6).pack(
             side=tk.LEFT, padx=(4, 12)
         )
-        ttk.Label(opts, textvariable=self.device_var).pack(side=tk.RIGHT)
+        ttk.Label(opts, textvariable=self.device_var, style="Muted.TLabel").pack(side=tk.RIGHT)
 
         meta = ttk.Frame(top)
         meta.pack(fill=tk.X, pady=(0, 4))
-        ttk.Label(meta, textvariable=self.runtime_var).pack(side=tk.LEFT)
+        ttk.Label(meta, textvariable=self.runtime_var, style="Muted.TLabel").pack(side=tk.LEFT)
         ttk.Checkbutton(
             meta,
             text="Auto-upload when BOOT detected",
@@ -895,8 +895,8 @@ class App(tk.Tk):
             command=self._save_auto_upload,
         ).pack(side=tk.RIGHT)
 
-        ttk.Label(top, textvariable=self.tip_var, wraplength=800).pack(anchor=tk.W)
-        ttk.Label(top, textvariable=self.live_issues_var, wraplength=800).pack(anchor=tk.W)
+        ttk.Label(top, textvariable=self.tip_var, style="Muted.TLabel", wraplength=820).pack(anchor=tk.W, pady=(8, 0))
+        ttk.Label(top, textvariable=self.live_issues_var, style="Muted.TLabel", wraplength=820).pack(anchor=tk.W)
 
         row = ttk.Frame(top)
         row.pack(fill=tk.X, pady=6)
@@ -916,78 +916,143 @@ class App(tk.Tk):
 
         self.log = scrolledtext.ScrolledText(top, height=8, state="disabled", font=("Consolas", 9))
         self.log.pack(fill=tk.BOTH, expand=False, pady=(6, 0))
-        ttk.Label(top, textvariable=self.status_var).pack(anchor=tk.W, pady=(4, 0))
+        ttk.Label(top, textvariable=self.status_var, style="Muted.TLabel").pack(anchor=tk.W, pady=(6, 0))
 
     def _apply_theme(self, name: str) -> None:
         t = THEMES.get(name, THEMES["dark"])
+        self._theme = t
         self.configure(bg=t["bg"])
         style = self._style
         on = t.get("on_accent", "#04140e")
+        panel = t["panel"]
+        line = t.get("line", panel)
+
+        # Drop the clam bevel (border element) so controls stay flat.
+        style.layout(
+            "TButton",
+            [("Button.padding", {"sticky": "nswe", "children": [("Button.label", {"sticky": "nswe"})]})],
+        )
+        style.layout(
+            "Horizontal.TProgressbar",
+            [
+                (
+                    "Horizontal.Progressbar.trough",
+                    {
+                        "sticky": "nswe",
+                        "children": [("Horizontal.Progressbar.pbar", {"side": "left", "sticky": "ns"})],
+                    },
+                )
+            ],
+        )
+
         style.configure(".", background=t["bg"], foreground=t["fg"], font=("Segoe UI", 10))
         style.configure("TFrame", background=t["bg"])
         style.configure("TLabel", background=t["bg"], foreground=t["fg"])
         style.configure("Muted.TLabel", background=t["bg"], foreground=t["muted"])
-        style.configure("Title.TLabel", background=t["bg"], foreground=t["fg"], font=("Segoe UI", 16, "bold"))
-        style.configure(
-            "TButton",
-            background=t["panel"],
-            foreground=t["fg"],
-            borderwidth=0,
-            focusthickness=0,
-            padding=(10, 6),
-            font=("Segoe UI", 10),
-        )
-        style.map(
-            "TButton",
-            background=[("active", t["line"]), ("pressed", t["accent"])],
-            foreground=[("pressed", on)],
-        )
-        style.configure(
-            "Accent.TButton",
-            background=t["accent"],
-            foreground=on,
-            borderwidth=0,
-            focusthickness=0,
-            padding=(14, 7),
-            font=("Segoe UI", 10, "bold"),
-        )
-        style.map(
-            "Accent.TButton",
-            background=[("active", t["fg"]), ("pressed", t["fg"])],
-            foreground=[("active", t["bg"]), ("pressed", t["bg"])],
-        )
+        style.configure("Title.TLabel", background=t["bg"], foreground=t["fg"], font=("Segoe UI", 18, "bold"))
+        style.configure("Section.TLabel", background=t["bg"], foreground=t["fg"], font=("Segoe UI", 11, "bold"))
+        style.configure("TSeparator", background=line)
+
+        def flat_button(stylename: str, bg: str, fg: str) -> None:
+            style.configure(
+                stylename,
+                background=bg,
+                foreground=fg,
+                borderwidth=0,
+                relief="flat",
+                focusthickness=0,
+                focuscolor=bg,
+                bordercolor=bg,
+                lightcolor=bg,
+                darkcolor=bg,
+                padding=(12, 7),
+                font=("Segoe UI", 10, "bold" if stylename.startswith("Accent") else "normal"),
+            )
+            style.map(
+                stylename,
+                background=[("active", line if bg == panel else t["fg"]), ("pressed", t["accent"])],
+                foreground=[
+                    ("active", t["fg"] if bg == panel else t["bg"]),
+                    ("pressed", on),
+                ],
+                bordercolor=[("active", bg), ("pressed", bg)],
+                lightcolor=[("active", bg), ("pressed", bg)],
+                darkcolor=[("active", bg), ("pressed", bg)],
+            )
+
+        flat_button("TButton", panel, t["fg"])
+        flat_button("Accent.TButton", t["accent"], on)
+        style.configure("Accent.TButton", padding=(16, 8))
+
         style.configure(
             "TCheckbutton",
             background=t["bg"],
             foreground=t["fg"],
             font=("Segoe UI", 10),
+            borderwidth=0,
+            focuscolor=t["bg"],
         )
-        style.map("TCheckbutton", background=[("active", t["bg"])])
+        style.map(
+            "TCheckbutton",
+            background=[("active", t["bg"]), ("selected", t["bg"])],
+            indicatorcolor=[("selected", t["accent"]), ("!selected", panel)],
+        )
         style.configure(
             "TCombobox",
-            fieldbackground=t["panel"],
-            background=t["panel"],
+            fieldbackground=panel,
+            background=panel,
             foreground=t["fg"],
-            arrowcolor=t["fg"],
+            arrowcolor=t["muted"],
             borderwidth=0,
-            padding=4,
+            relief="flat",
+            bordercolor=line,
+            lightcolor=panel,
+            darkcolor=panel,
+            padding=6,
+            insertcolor=t["fg"],
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", panel), ("disabled", t["bg"])],
+            foreground=[("readonly", t["fg"])],
+            bordercolor=[("focus", t["accent"])],
+            lightcolor=[("focus", panel)],
+            darkcolor=[("focus", panel)],
         )
         style.configure(
             "TSpinbox",
-            fieldbackground=t["panel"],
-            background=t["panel"],
+            fieldbackground=panel,
+            background=panel,
             foreground=t["fg"],
-            arrowcolor=t["fg"],
+            arrowcolor=t["muted"],
             borderwidth=0,
+            relief="flat",
+            bordercolor=line,
+            lightcolor=panel,
+            darkcolor=panel,
+            padding=4,
         )
-        style.configure("TLabelframe", background=t["bg"], foreground=t["fg"])
+        style.map(
+            "TSpinbox",
+            bordercolor=[("focus", t["accent"])],
+            lightcolor=[("focus", panel)],
+            darkcolor=[("focus", panel)],
+        )
         style.configure(
             "Horizontal.TProgressbar",
             background=t["accent"],
-            troughcolor=t["panel"],
+            troughcolor=panel,
             borderwidth=0,
-            thickness=6,
+            thickness=4,
+            lightcolor=t["accent"],
+            darkcolor=t["accent"],
+            bordercolor=panel,
         )
+        self.option_add("*TCombobox*Listbox.background", panel)
+        self.option_add("*TCombobox*Listbox.foreground", t["fg"])
+        self.option_add("*TCombobox*Listbox.selectBackground", t["accent"])
+        self.option_add("*TCombobox*Listbox.selectForeground", on)
+        self.option_add("*TCombobox*Listbox.font", "Segoe UI 10")
         try:
             self.script.configure(
                 bg=t["text_bg"],
@@ -997,23 +1062,21 @@ class App(tk.Tk):
                 selectforeground=on,
                 relief="flat",
                 borderwidth=0,
-                highlightthickness=1,
-                highlightbackground=t.get("line", t["panel"]),
-                highlightcolor=t["accent"],
-                padx=12,
-                pady=10,
+                highlightthickness=0,
+                padx=14,
+                pady=12,
                 font=("Consolas", 12),
             )
             self.log.configure(
                 bg=t["log_bg"],
                 fg=t["log_fg"],
                 insertbackground=t["log_fg"],
+                selectbackground=line,
+                selectforeground=t["fg"],
                 relief="flat",
                 borderwidth=0,
-                highlightthickness=1,
-                highlightbackground=t.get("line", t["panel"]),
-                highlightcolor=t["accent"],
-                padx=10,
+                highlightthickness=0,
+                padx=12,
                 pady=8,
                 font=("Consolas", 9),
             )
@@ -1119,12 +1182,14 @@ class App(tk.Tk):
     def open_settings(self) -> None:
         win = tk.Toplevel(self)
         win.title("Settings")
-        win.geometry("440x420")
+        win.geometry("460x460")
         win.transient(self)
-        f = ttk.Frame(win, padding=12)
+        t = getattr(self, "_theme", THEMES["dark"])
+        win.configure(bg=t["bg"])
+        f = ttk.Frame(win, padding=16)
         f.pack(fill=tk.BOTH, expand=True)
 
-        ttk.Label(f, text="Install / tools", font=("", 11, "bold")).pack(anchor=tk.W)
+        ttk.Label(f, text="Install", style="Section.TLabel").pack(anchor=tk.W, pady=(0, 6))
         ttk.Button(
             f, text="Install compiler (arduino-cli + ch55xduino)", command=self.install_toolchain
         ).pack(fill=tk.X, pady=4)
@@ -1135,7 +1200,7 @@ class App(tk.Tk):
         ttk.Button(f, text="Check for updates", command=self.manual_update_check).pack(fill=tk.X, pady=4)
 
         ttk.Separator(f).pack(fill=tk.X, pady=10)
-        ttk.Label(f, text="Portable mode", font=("", 11, "bold")).pack(anchor=tk.W)
+        ttk.Label(f, text="Portable", style="Section.TLabel").pack(anchor=tk.W)
         ttk.Checkbutton(
             f,
             text="Keep all data next to the app (config + tools)",
@@ -1149,7 +1214,7 @@ class App(tk.Tk):
         ).pack(anchor=tk.W, pady=(0, 6))
 
         ttk.Separator(f).pack(fill=tk.X, pady=10)
-        ttk.Label(f, text="Theme", font=("", 11, "bold")).pack(anchor=tk.W)
+        ttk.Label(f, text="Theme", style="Section.TLabel").pack(anchor=tk.W)
         theme_row = ttk.Frame(f)
         theme_row.pack(fill=tk.X, pady=4)
         ttk.Combobox(
@@ -1467,10 +1532,25 @@ class App(tk.Tk):
     def _show_ac_list(self, matches: list, word: str) -> None:
         if self._ac_win and self._ac_win.winfo_exists():
             self._ac_win.destroy()
+        t = getattr(self, "_theme", THEMES["dark"])
         win = tk.Toplevel(self)
         win.wm_overrideredirect(True)
+        win.configure(bg=t["line"])
         self._ac_win = win
-        lb = tk.Listbox(win, height=min(10, len(matches)), font=("Consolas", 10))
+        lb = tk.Listbox(
+            win,
+            height=min(10, len(matches)),
+            font=("Consolas", 11),
+            bg=t["panel"],
+            fg=t["fg"],
+            selectbackground=t["accent"],
+            selectforeground=t.get("on_accent", "#04140e"),
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground=t["line"],
+            activestyle="none",
+        )
         lb.pack()
         for m in matches[:40]:
             lb.insert(tk.END, m)
