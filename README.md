@@ -10,11 +10,11 @@ Simple app: **paste DuckyScript → Upload** to a CH552 (convert + compile with 
 - Progress bar (convert → compile → flash)
 - Light / dark theme
 - Auto-update check against GitHub Releases
-- CI builds for **Windows, Linux, macOS**
+- CI builds for **Windows and Linux**
 
 ## Download
 
-[Releases](https://github.com/vdztvboven-cpu/DuckyCH552/releases) — EXE / Linux / macOS binaries.
+[Releases](https://github.com/vdztvboven-cpu/DuckyCH552/releases) — Windows EXE and Linux binary.
 
 ## Run from source
 
