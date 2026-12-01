@@ -2,7 +2,7 @@
 
 Paste **DuckyScript** → **Upload** to a CH552 (convert + compile with ch55xduino + flash).
 
-**v1.4** — dark UI, flat controls, syntax-aware editor extras.
+**v1.5** — black / red accents, soft padded controls, cleaner chrome.
 
 ## Features
 
@@ -11,7 +11,7 @@ Paste **DuckyScript** → **Upload** to a CH552 (convert + compile with ch55xdui
 - Undo / redo (**Ctrl+Z** / **Ctrl+Y**)
 - Live **BOOT** device status (VID/PID 55E0)
 - Progress bar (convert → compile → flash)
-- Dark / light / nord / monokai / solarized / evil themes
+- Themes: **dark**, **black**, **crimson**, **light** (red accents)
 - Auto-update check against GitHub Releases
 - CI builds for **Windows** and **Linux**
 
@@ -41,16 +41,4 @@ BOOT mode device (VID `4348` / `1A86`, PID `55E0`) → [Zadig](https://zadig.ake
 
 ```bat
 build_exe.bat
-```
-
-## Repo layout
-
-```text
-DuckyCH552/
-  ducky_ch552.py              # GUI + converter
-  tools/
-    compiler/                 # arduino-cli + ch55xduino (first-launch install)
-    flasher/ch55x_flash.py
-    drivers/
-  .github/workflows/          # Windows + Linux release builds
 ```
