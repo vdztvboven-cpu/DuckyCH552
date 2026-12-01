@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Release tag (bijv. v1.7.1). Laat leeg om alleen te compileren zonder release."
+        description: "Release tag (e.g., v1.7.1). Leave blank to build artifacts only without publishing a release."
         required: false
         default: ""
         type: string
       prerelease:
-        description: "Markeer als pre-release"
+        description: "Mark as a pre-release"
         required: false
         default: false
         type: boolean
