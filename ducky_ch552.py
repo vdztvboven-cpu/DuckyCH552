@@ -27,7 +27,7 @@ from urllib.request import Request, urlopen, urlretrieve  # noqa: F401
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-APP_VERSION = "1.7.1"
+APP_VERSION = "1.7.2"
 GITHUB_REPO = "vdztvboven-cpu/DuckyCH552"
 GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ZADIG_URL = "https://zadig.akeo.ie/"
@@ -163,12 +163,24 @@ def run_python_script(script: Path, args: list[str] | None = None, timeout: int 
         return 1, str(e)
 
 
-def bootloader_present() -> tuple[bool, str]:
-    """Return (found, message). Uses pyusb if available."""
+def _bootloader_pyusb() -> tuple[bool, str]:
+    """Try pyusb. Returns (found, message)."""
     try:
         import usb.core  # type: ignore
     except Exception:
-        return False, "pyusb not available"
+        return False, "pyusb not installed (pip install pyusb)"
+    # Prefer libusb1 backend when available (Windows needs Zadig + libusb)
+    try:
+        import usb.backend.libusb1 as libusb1  # type: ignore
+        be = libusb1.get_backend()
+        if be is not None:
+            for vid in (0x4348, 0x1A86):
+                dev = usb.core.find(idVendor=vid, idProduct=0x55E0, backend=be)
+                if dev is not None:
+                    return True, f"BOOT ready (VID {vid:04X}:55E0)"
+            return False, "Not in bootloader"
+    except Exception:
+        pass
     try:
         for vid in (0x4348, 0x1A86):
             dev = usb.core.find(idVendor=vid, idProduct=0x55E0)
@@ -176,7 +188,98 @@ def bootloader_present() -> tuple[bool, str]:
                 return True, f"BOOT ready (VID {vid:04X}:55E0)"
         return False, "Not in bootloader"
     except Exception as e:
+        name = type(e).__name__
+        if "NoBackend" in name or "backend" in str(e).lower():
+            return False, "No USB backend (install libusb / Zadig)"
         return False, f"USB: {e}"
+
+
+def _bootloader_windows_pnp() -> tuple[bool, str]:
+    """
+    Windows fallback without pyusb: look for VID_4348/VID_1A86 + PID_55E0
+    in present PnP devices (works even when the wrong driver is bound).
+    """
+    if sys.platform != "win32":
+        return False, "n/a"
+    ps = (
+        "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.InstanceId -match 'VID_4348|VID_1A86' } | "
+        "ForEach-Object { $_.InstanceId }"
+    )
+    try:
+        p = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                ps,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+        )
+        text = (p.stdout or "") + "\n" + (p.stderr or "")
+        up = text.upper()
+        # Prefer explicit boot PID 55E0
+        if "PID_55E0" in up or "PID_55E0" in up.replace(" ", ""):
+            vid = "4348" if "VID_4348" in up else "1A86"
+            return True, f"BOOT ready (PnP VID_{vid}:55E0)"
+        # Some boards only show VID without PID in InstanceId formatting
+        if "VID_4348" in up or "VID_1A86" in up:
+            # Heuristic: if present and user put device in boot, treat as candidate
+            if "55E0" in up:
+                return True, "BOOT ready (PnP 55E0)"
+        return False, "Not in bootloader"
+    except Exception as e:
+        return False, f"PnP: {e}"
+
+
+def _bootloader_linux_sysfs() -> tuple[bool, str]:
+    if not sys.platform.startswith("linux"):
+        return False, "n/a"
+    base = Path("/sys/bus/usb/devices")
+    if not base.is_dir():
+        return False, "no sysfs"
+    try:
+        for d in base.iterdir():
+            try:
+                vid = (d / "idVendor").read_text().strip().lower()
+                pid = (d / "idProduct").read_text().strip().lower()
+            except OSError:
+                continue
+            if vid in ("4348", "1a86") and pid == "55e0":
+                return True, f"BOOT ready (sysfs {vid}:55e0)"
+        return False, "Not in bootloader"
+    except Exception as e:
+        return False, f"sysfs: {e}"
+
+
+def bootloader_present() -> tuple[bool, str]:
+    """
+    Return (found, message).
+    Order: pyusb → Windows PnP → Linux sysfs.
+    """
+    ok, msg = _bootloader_pyusb()
+    if ok:
+        return True, msg
+    # Backend / not found → try OS fallbacks (still useful for auto-detect UI)
+    if sys.platform == "win32":
+        ok2, msg2 = _bootloader_windows_pnp()
+        if ok2:
+            return True, msg2
+        # Prefer more specific error if pyusb failed hard
+        if "backend" in msg.lower() or "not installed" in msg.lower():
+            return False, msg
+        return False, msg2 if msg2 != "n/a" else msg
+    if sys.platform.startswith("linux"):
+        ok3, msg3 = _bootloader_linux_sysfs()
+        if ok3:
+            return True, msg3
+        return False, msg if "Not in bootloader" not in msg else msg3
+    return False, msg
 
 
 def check_for_update() -> tuple[bool, str, str]:
@@ -881,6 +984,7 @@ class App(tk.Tk):
         self._was_boot = False
         self._fw_path: Path | None = None  # last successful compile
         self._fw_script_hash: str | None = None
+        self._poll_ms = 1000  # faster while waiting for BOOT after compile
         self._build()
         self._apply_theme(self.theme_var.get())
         self.after(200, self._first_launch_check)
@@ -1216,28 +1320,46 @@ class App(tk.Tk):
 
     def _poll_device(self) -> None:
         def work() -> None:
-            ok, msg = bootloader_present()
+            try:
+                ok, msg = bootloader_present()
+            except Exception as e:
+                ok, msg = False, f"detect error: {e}"
             label = f"● BOOT {msg}" if ok else f"○ {msg}"
-            self.after(0, lambda: self.device_var.set(label))
+            self.after(0, lambda m=label: self.device_var.set(m))
             # Auto-upload on rising edge of BOOT detection
-            if ok and not self._was_boot and self.auto_upload_var.get() and not self._busy:
+            if ok and not self._was_boot:
                 self._was_boot = True
-                self.after(0, self._auto_upload_trigger)
+                self.after(0, lambda m=msg: self._log(f"BOOT detected: {m}"))
+                if self.auto_upload_var.get() and not self._busy:
+                    self.after(100, self._auto_upload_trigger)
             elif not ok:
+                if self._was_boot:
+                    self.after(0, lambda: self._log("BOOT device gone"))
                 self._was_boot = False
-            self.after(1500, self._poll_device)
+            # Faster poll while we have firmware ready and wait for BOOT
+            interval = 500 if (self._firmware_ready() and self.auto_upload_var.get()) else self._poll_ms
+            self.after(interval, self._poll_device)
 
         threading.Thread(target=work, daemon=True).start()
 
     def _auto_upload_trigger(self) -> None:
         """Called on rising edge of BOOT detection when AUTO-UPLOAD is on."""
         if self._busy:
+            self._log("BOOT seen but busy — skip auto-upload")
+            return
+        if not self.auto_upload_var.get():
             return
         if self._firmware_ready():
             self._log("BOOT detected — flashing precompiled firmware…")
             self._set_status("BOOT → FLASH")
             self.flash_only()
         else:
+            # Only full auto-upload if user enabled it and has a non-empty script
+            src = self.script.get("1.0", tk.END).strip()
+            if not src or src.startswith("REM Example"):
+                self._log("BOOT detected — compile first (COMPILE), then reconnect BOOT")
+                self._set_status("BOOT ready — press COMPILE or UPLOAD")
+                return
             self._log("BOOT detected — no compile yet → full upload…")
             self.upload()
 
@@ -1395,9 +1517,31 @@ class App(tk.Tk):
         threading.Thread(target=work, daemon=True).start()
 
     def detect(self) -> None:
+        lines = []
+        ok_py, msg_py = _bootloader_pyusb()
+        lines.append(f"pyusb: {msg_py}")
+        if sys.platform == "win32":
+            ok_pn, msg_pn = _bootloader_windows_pnp()
+            lines.append(f"Windows PnP: {msg_pn}")
+        if sys.platform.startswith("linux"):
+            ok_lx, msg_lx = _bootloader_linux_sysfs()
+            lines.append(f"sysfs: {msg_lx}")
         ok, msg = bootloader_present()
-        self.device_var.set(f"Device: {msg}")
-        messagebox.showinfo("Detect", msg if ok else msg + "\n\nHold BOOT, plug USB / reset.")
+        label = f"● BOOT {msg}" if ok else f"○ {msg}"
+        self.device_var.set(label)
+        self._log("Detect → " + " | ".join(lines))
+        detail = "\n".join(lines)
+        if ok:
+            messagebox.showinfo("Detect", f"CH552 bootloader FOUND\n\n{detail}")
+        else:
+            messagebox.showwarning(
+                "Detect",
+                f"Bootloader not found\n\n{detail}\n\n"
+                "1. Hold BOOT button\n"
+                "2. Plug USB (or press reset while holding BOOT)\n"
+                "3. Windows: open Zadig → select device PID 55E0 → install libusb-win32\n"
+                "4. pip install pyusb  (if running from source)",
+            )
 
 
     def _maybe_tour(self) -> None:
