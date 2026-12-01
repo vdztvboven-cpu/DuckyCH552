@@ -27,7 +27,7 @@ from urllib.request import Request, urlopen, urlretrieve  # noqa: F401
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 GITHUB_REPO = "vdztvboven-cpu/DuckyCH552"
 GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ZADIG_URL = "https://zadig.akeo.ie/"
@@ -875,10 +875,12 @@ class App(tk.Tk):
         self._ac_win = None
         self._highlight_job = None
         self._live_job = None
-        self.auto_upload_var = tk.BooleanVar(value=bool(self.cfg.get("auto_upload", False)))
+        self.auto_upload_var = tk.BooleanVar(value=bool(self.cfg.get("auto_upload", True)))
         self.portable_var = tk.BooleanVar(value=bool(self.cfg.get("portable", True)))
         self._busy = False
         self._was_boot = False
+        self._fw_path: Path | None = None  # last successful compile
+        self._fw_script_hash: str | None = None
         self._build()
         self._apply_theme(self.theme_var.get())
         self.after(200, self._first_launch_check)
@@ -981,6 +983,8 @@ class App(tk.Tk):
         row.pack(fill=tk.X, pady=(8, 6))
         self.upload_btn = ttk.Button(row, text="▶  UPLOAD", style="Accent.TButton", command=self.upload)
         self.upload_btn.pack(side=tk.LEFT, padx=(0, 8))
+        self.compile_btn = ttk.Button(row, text="COMPILE", command=self.compile_only)
+        self.compile_btn.pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row, text="CHECK", command=self.check_script).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row, text="SAVE .INO", command=self.save_ino).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row, text="OPEN", command=self.open_script).pack(side=tk.LEFT, padx=(0, 6))
@@ -1226,8 +1230,27 @@ class App(tk.Tk):
         threading.Thread(target=work, daemon=True).start()
 
     def _auto_upload_trigger(self) -> None:
-        self._log("BOOT detected — auto-upload starting…")
-        self.upload()
+        """Called on rising edge of BOOT detection when AUTO-UPLOAD is on."""
+        if self._busy:
+            return
+        if self._firmware_ready():
+            self._log("BOOT detected — flashing precompiled firmware…")
+            self._set_status("BOOT → FLASH")
+            self.flash_only()
+        else:
+            self._log("BOOT detected — no compile yet → full upload…")
+            self.upload()
+
+    def _script_hash(self) -> str:
+        src = self.script.get("1.0", tk.END)
+        key = f"{src}|{self.layout_var.get()}|{self.key_delay.get()}|{self.boot_delay.get()}"
+        import hashlib
+        return hashlib.sha256(key.encode("utf-8", errors="replace")).hexdigest()
+
+    def _firmware_ready(self) -> bool:
+        if not self._fw_path or not Path(self._fw_path).is_file():
+            return False
+        return self._fw_script_hash == self._script_hash()
 
 
     def _maybe_check_update(self) -> None:
@@ -2096,22 +2119,197 @@ class App(tk.Tk):
             self._log("warn: " + w)
         return ino
 
-    def upload(self) -> None:
-        if self._busy:
-            return
+    def _validate_before_build(self) -> bool:
         src = self.script.get("1.0", tk.END)
         errors, warnings = validate_script(src)
         if errors:
-            messagebox.showerror("Script check", "Fix errors before upload:\n\n" + "\n".join(errors))
-            return
+            messagebox.showerror("Script check", "Fix errors first:\n\n" + "\n".join(errors))
+            return False
         if warnings:
             if not messagebox.askyesno(
                 "Script warnings",
                 "Warnings:\n\n" + "\n".join(warnings) + "\n\nContinue anyway?",
             ):
-                return
+                return False
         if not toolchain_ready():
             messagebox.showwarning("Toolchain", "Install the compiler first (Settings).")
+            return False
+        return True
+
+    def _run_compile(self) -> Path | None:
+        """Convert + compile. Returns firmware path or None. Call from worker thread."""
+        self._set_progress(5)
+        self._set_status("Convert…")
+        ino = self._ino_text()
+        self._set_progress(15)
+        work_dir = Path(tempfile.mkdtemp(prefix="ch552_up_"))
+        sketch = work_dir / "payload"
+        sketch.mkdir()
+        (sketch / "payload.ino").write_text(ino, encoding="utf-8")
+        if not attach_hid_keyboard_library(sketch):
+            self._log("WARNING: HidKeyboard src not found under arduino-data – compile may fail")
+        else:
+            self._log("Attached HidKeyboard library into sketch")
+        out = work_dir / "out"
+        self._set_status("Compile…")
+        self._set_progress(30)
+        rc, out_txt = run_python_script(
+            COMPILE_SCRIPT, [str(sketch), "--out", str(out)], timeout=300
+        )
+        if out_txt.strip():
+            self._log(out_txt.strip())
+        if rc != 0:
+            self._set_status("Compile failed")
+            self._set_progress(0)
+            return None
+        bins = list(out.rglob("*.bin"))
+        hexs = list(out.rglob("*.hex"))
+        fw = bins[0] if bins else (hexs[0] if hexs else None)
+        if fw is None:
+            self._log(f"No firmware; files: {list(out.rglob('*'))}")
+            self._set_status("No binary")
+            return None
+        # Keep a stable copy so temp cleanup / later flash still works
+        keep = TOOLS / "last_build"
+        keep.mkdir(parents=True, exist_ok=True)
+        dest = keep / fw.name
+        shutil.copy2(fw, dest)
+        self._fw_path = dest
+        self._fw_script_hash = self._script_hash()
+        self._log(f"Firmware ready: {dest}")
+        self._set_progress(70)
+        return dest
+
+    def _run_flash(self, fw_path: Path) -> bool:
+        """Flash given firmware. Call from worker thread. Returns success."""
+        self._set_status("Flash…")
+        self._set_progress(80)
+        self._log(f"Flashing {fw_path}")
+        self._log("Device must be in BOOT mode (hold boot, plug USB / reset).")
+        fw_s = str(fw_path)
+        if FLASH_SCRIPT.is_file():
+            rc2, out2 = run_python_script(FLASH_SCRIPT, [fw_s], timeout=120)
+        else:
+            rc2, out2 = 1, "flash_firmware.py missing"
+        if out2.strip():
+            self._log(out2.strip())
+        self._log(f"flash exit {rc2}")
+        if rc2 != 0 and FLASHER.is_file():
+            self._log("arduino-cli upload failed — trying pyusb flasher…")
+            rc2, out2 = run_python_script(FLASHER, [fw_s], timeout=120)
+            if out2.strip():
+                self._log(out2.strip())
+            self._log(f"pyusb flash exit {rc2}")
+        return rc2 == 0
+
+    def compile_only(self) -> None:
+        """Compile payload and keep firmware ready for BOOT auto-flash or UPLOAD."""
+        if self._busy:
+            return
+        if not self._validate_before_build():
+            return
+        self._busy = True
+        self.upload_btn.configure(state="disabled")
+        try:
+            self.compile_btn.configure(state="disabled")
+        except Exception:
+            pass
+        self.cfg["layout"] = self.layout_var.get()
+        self.cfg["key_delay"] = int(self.key_delay.get())
+        self.cfg["boot_delay"] = int(self.boot_delay.get())
+        save_config(self.cfg)
+
+        def work() -> None:
+            try:
+                fw = self._run_compile()
+                if fw is None:
+                    self.after(0, lambda: messagebox.showerror("Compile", "Compile failed — see log."))
+                    return
+                self._set_progress(100)
+                if self.auto_upload_var.get():
+                    self._set_status("COMPILED — waiting for BOOT…")
+                    self._log("Compile OK. Put CH552 in BOOT mode — auto-upload will flash.")
+                    ok, _ = bootloader_present()
+                    if ok:
+                        self._log("BOOT already present — flashing now…")
+                        if self._run_flash(fw):
+                            self._set_progress(100)
+                            self._set_status("Done")
+                            self.after(0, lambda: messagebox.showinfo("Upload", "Flash completed."))
+                        else:
+                            self._set_progress(0)
+                            self._set_status("Flash failed")
+                            self.after(
+                                0,
+                                lambda: messagebox.showerror(
+                                    "Upload",
+                                    "Flash failed — chip in BOOT? Drivers OK? See log.",
+                                ),
+                            )
+                    else:
+                        self.after(
+                            0,
+                            lambda: messagebox.showinfo(
+                                "Compile",
+                                "Compile OK.\n\nPut the CH552 in BOOT mode — it will flash automatically.",
+                            ),
+                        )
+                else:
+                    self._set_status("COMPILED — press UPLOAD or enable AUTO-UPLOAD")
+                    self._log("Compile OK. Press UPLOAD to flash, or enable AUTO-UPLOAD ON BOOT.")
+                    self.after(0, lambda: messagebox.showinfo("Compile", "Compile OK.\nFirmware ready."))
+            finally:
+                self._busy = False
+                self.after(0, lambda: self.upload_btn.configure(state="normal"))
+                self.after(0, lambda: self.compile_btn.configure(state="normal"))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def flash_only(self) -> None:
+        """Flash last compiled firmware (no recompile)."""
+        if self._busy:
+            return
+        if not self._firmware_ready():
+            messagebox.showwarning(
+                "Flash",
+                "No matching compiled firmware.\nPress COMPILE first (or UPLOAD to do both).",
+            )
+            return
+        fw = Path(self._fw_path)  # type: ignore[arg-type]
+        self._busy = True
+        self.upload_btn.configure(state="disabled")
+
+        def work() -> None:
+            try:
+                if self._run_flash(fw):
+                    self._set_progress(100)
+                    self._set_status("Done")
+                    self.after(0, lambda: messagebox.showinfo("Upload", "Flash completed."))
+                else:
+                    self._set_progress(0)
+                    self._set_status("Flash failed")
+                    self.after(
+                        0,
+                        lambda: messagebox.showerror(
+                            "Upload",
+                            "Flash failed — chip in BOOT? Drivers OK? See log.",
+                        ),
+                    )
+            finally:
+                self._busy = False
+                self.after(0, lambda: self.upload_btn.configure(state="normal"))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def upload(self) -> None:
+        """Compile if needed, then flash. Uses cached firmware when script unchanged."""
+        if self._busy:
+            return
+        if self._firmware_ready():
+            self._log("Using precompiled firmware…")
+            self.flash_only()
+            return
+        if not self._validate_before_build():
             return
 
         self._busy = True
@@ -2123,60 +2321,12 @@ class App(tk.Tk):
 
         def work() -> None:
             try:
-                self._set_progress(5)
-                self._set_status("Convert…")
-                ino = self._ino_text()
-                self._set_progress(15)
-                work_dir = Path(tempfile.mkdtemp(prefix="ch552_up_"))
-                sketch = work_dir / "payload"
-                sketch.mkdir()
-                (sketch / "payload.ino").write_text(ino, encoding="utf-8")
-                if not attach_hid_keyboard_library(sketch):
-                    self._log("WARNING: HidKeyboard src not found under arduino-data – compile may fail")
-                else:
-                    self._log("Attached HidKeyboard library into sketch")
-                out = work_dir / "out"
-                self._log("Convert OK → compile → flash")
-                self._log("Put CH552 in BOOT mode (hold boot, plug USB / reset).")
-                self._set_status("Compile…")
-                self._set_progress(30)
-                rc, out_txt = run_python_script(
-                    COMPILE_SCRIPT, [str(sketch), "--out", str(out)], timeout=300
-                )
-                if out_txt.strip():
-                    self._log(out_txt.strip())
-                if rc != 0:
-                    self._set_status("Compile failed")
-                    self._set_progress(0)
+                self._log("Convert → compile → flash")
+                fw = self._run_compile()
+                if fw is None:
                     self.after(0, lambda: messagebox.showerror("Upload", "Compile failed — see log."))
                     return
-                self._set_progress(70)
-                bins = list(out.rglob("*.bin"))
-                hexs = list(out.rglob("*.hex"))
-                fw = bins[0] if bins else (hexs[0] if hexs else None)
-                if fw is None:
-                    self._log(f"No firmware; files: {list(out.rglob('*'))}")
-                    self._set_status("No binary")
-                    self.after(0, lambda: messagebox.showerror("Upload", "No .bin/.hex produced"))
-                    return
-                fw_path = str(fw)
-                self._log(f"Firmware {fw_path}")
-                self._set_status("Flash…")
-                self._set_progress(80)
-                if FLASH_SCRIPT.is_file():
-                    rc2, out2 = run_python_script(FLASH_SCRIPT, [fw_path], timeout=120)
-                else:
-                    rc2, out2 = 1, "flash_firmware.py missing"
-                if out2.strip():
-                    self._log(out2.strip())
-                self._log(f"flash exit {rc2}")
-                if rc2 != 0 and FLASHER.is_file():
-                    self._log("arduino-cli upload failed — trying pyusb flasher…")
-                    rc2, out2 = run_python_script(FLASHER, [fw_path], timeout=120)
-                    if out2.strip():
-                        self._log(out2.strip())
-                    self._log(f"pyusb flash exit {rc2}")
-                if rc2 == 0:
+                if self._run_flash(fw):
                     self._set_progress(100)
                     self._set_status("Done")
                     self.after(0, lambda: messagebox.showinfo("Upload", "Flash completed."))
