@@ -27,7 +27,7 @@ from urllib.request import Request, urlopen, urlretrieve  # noqa: F401
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-APP_VERSION = "1.7.2"
+APP_VERSION = "1.7.3"
 GITHUB_REPO = "vdztvboven-cpu/DuckyCH552"
 GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ZADIG_URL = "https://zadig.akeo.ie/"
@@ -1011,8 +1011,6 @@ class App(tk.Tk):
         ttk.Label(hdr, textvariable=self.device_var, style="Ok.TLabel").pack(side=tk.RIGHT, padx=(0, 12))
         ttk.Button(hdr, text="SETTINGS", command=self.open_settings).pack(side=tk.RIGHT)
 
-        ttk.Label(top, text="PAYLOAD  ·  BOOT  ·  FLASH", style="Section.TLabel").pack(anchor=tk.W, pady=(4, 6))
-
         self.script = scrolledtext.ScrolledText(
             top, height=15, wrap=tk.WORD, font=("Consolas", 11), undo=True, maxundo=-1, autoseparators=True
         )
@@ -1081,7 +1079,9 @@ class App(tk.Tk):
         ).pack(side=tk.LEFT)
         ttk.Label(meta, textvariable=self.tip_var, style="Muted.TLabel").pack(side=tk.RIGHT)
 
-        ttk.Label(top, textvariable=self.live_issues_var, style="Muted.TLabel", wraplength=840).pack(anchor=tk.W)
+        self._live_label = ttk.Label(top, textvariable=self.live_issues_var, style="Muted.TLabel", wraplength=840)
+        self._live_label.pack(anchor=tk.W)
+        # Hidden when no issues (no "Live: OK" clutter)
 
         row = ttk.Frame(top)
         row.pack(fill=tk.X, pady=(8, 6))
@@ -1350,17 +1350,16 @@ class App(tk.Tk):
         if not self.auto_upload_var.get():
             return
         if self._firmware_ready():
-            self._log("BOOT detected — flashing precompiled firmware…")
-            self._set_status("BOOT → FLASH")
+            self._log("BOOT → flash")
+            self._set_status("● BOOT → flashing")
             self.flash_only()
         else:
-            # Only full auto-upload if user enabled it and has a non-empty script
             src = self.script.get("1.0", tk.END).strip()
             if not src or src.startswith("REM Example"):
-                self._log("BOOT detected — compile first (COMPILE), then reconnect BOOT")
-                self._set_status("BOOT ready — press COMPILE or UPLOAD")
+                self._set_status("● BOOT — press COMPILE")
                 return
-            self._log("BOOT detected — no compile yet → full upload…")
+            self._log("BOOT → full upload")
+            self._set_status("● BOOT → upload")
             self.upload()
 
     def _script_hash(self) -> str:
@@ -1530,17 +1529,18 @@ class App(tk.Tk):
         label = f"● BOOT {msg}" if ok else f"○ {msg}"
         self.device_var.set(label)
         self._log("Detect → " + " | ".join(lines))
-        detail = "\n".join(lines)
         if ok:
-            messagebox.showinfo("Detect", f"CH552 bootloader FOUND\n\n{detail}")
+            self._set_status("● BOOT detected")
         else:
+            self._set_status("○ No BOOT device")
+            # Real popup only when user explicitly asks DETECT and nothing found
             messagebox.showwarning(
                 "Detect",
-                f"Bootloader not found\n\n{detail}\n\n"
-                "1. Hold BOOT button\n"
-                "2. Plug USB (or press reset while holding BOOT)\n"
-                "3. Windows: open Zadig → select device PID 55E0 → install libusb-win32\n"
-                "4. pip install pyusb  (if running from source)",
+                "Bootloader not found.\n\n"
+                "1. Hold BOOT\n"
+                "2. Plug USB / reset\n"
+                "3. Windows: Zadig → PID 55E0 → libusb-win32\n\n"
+                + "\n".join(lines),
             )
 
 
@@ -1727,7 +1727,18 @@ class App(tk.Tk):
             parts.append(f"{len(errors)} error(s)")
         if warnings:
             parts.append(f"{len(warnings)} warning(s)")
-        self.live_issues_var.set("Live: " + (", ".join(parts) if parts else "OK"))
+        if parts:
+            self.live_issues_var.set(", ".join(parts))
+            try:
+                self._live_label.pack(anchor=tk.W)
+            except Exception:
+                pass
+        else:
+            self.live_issues_var.set("")
+            try:
+                self._live_label.pack_forget()
+            except Exception:
+                pass
         # underline first error line roughly
         self.script.tag_remove("err", "1.0", tk.END)
         for e in errors[:5]:
@@ -2113,7 +2124,7 @@ class App(tk.Tk):
             z.writestr("README.txt", f"DuckyCH552 source export\nVersion {APP_VERSION}\nLayout: {self.layout_var.get()}\n")
         self._log(f"Source zip: {dest}")
         self._set_status("Source export done")
-        messagebox.showinfo("Export", f"Saved:\n{dest}")
+        self._set_status(f"● Exported {Path(dest).name}")
 
     def export_firmware_only(self) -> None:
         if not toolchain_ready():
@@ -2153,7 +2164,7 @@ class App(tk.Tk):
                 self._set_progress(100)
                 self._set_status("Firmware export done")
                 self._log("Exported: " + ", ".join(saved))
-                self.after(0, lambda: messagebox.showinfo("Export", "Saved:\n" + "\n".join(saved)))
+                self._set_status("● Firmware exported")
             finally:
                 self._set_progress(0)
 
@@ -2206,7 +2217,7 @@ class App(tk.Tk):
                 self._set_progress(100)
                 self._set_status("Export done")
                 self._log(f"Exported {dest}")
-                self.after(0, lambda: messagebox.showinfo("Export", f"Saved:\n{dest}"))
+                self._set_status(f"● Exported {Path(dest).name}")
             finally:
                 self._set_progress(0)
 
@@ -2229,7 +2240,7 @@ class App(tk.Tk):
             lines.append("Warnings:")
             lines.extend(f"  • {w}" for w in warnings)
         if not errors and not warnings:
-            messagebox.showinfo("Script check", "Looks good.")
+            self._set_status("● Script OK")
         else:
             messagebox.showwarning("Script check", "\n".join(lines))
 
@@ -2367,19 +2378,19 @@ class App(tk.Tk):
             try:
                 fw = self._run_compile()
                 if fw is None:
+                    self._set_status("Compile failed")
                     self.after(0, lambda: messagebox.showerror("Compile", "Compile failed — see log."))
                     return
                 self._set_progress(100)
                 if self.auto_upload_var.get():
-                    self._set_status("COMPILED — waiting for BOOT…")
-                    self._log("Compile OK. Put CH552 in BOOT mode — auto-upload will flash.")
+                    self._set_status("● COMPILED — waiting for BOOT")
+                    self._log("Compiled — waiting for BOOT")
                     ok, _ = bootloader_present()
                     if ok:
-                        self._log("BOOT already present — flashing now…")
+                        self._log("BOOT present — flashing")
                         if self._run_flash(fw):
                             self._set_progress(100)
-                            self._set_status("Done")
-                            self.after(0, lambda: messagebox.showinfo("Upload", "Flash completed."))
+                            self._set_status("● FLASH OK")
                         else:
                             self._set_progress(0)
                             self._set_status("Flash failed")
@@ -2390,18 +2401,9 @@ class App(tk.Tk):
                                     "Flash failed — chip in BOOT? Drivers OK? See log.",
                                 ),
                             )
-                    else:
-                        self.after(
-                            0,
-                            lambda: messagebox.showinfo(
-                                "Compile",
-                                "Compile OK.\n\nPut the CH552 in BOOT mode — it will flash automatically.",
-                            ),
-                        )
                 else:
-                    self._set_status("COMPILED — press UPLOAD or enable AUTO-UPLOAD")
-                    self._log("Compile OK. Press UPLOAD to flash, or enable AUTO-UPLOAD ON BOOT.")
-                    self.after(0, lambda: messagebox.showinfo("Compile", "Compile OK.\nFirmware ready."))
+                    self._set_status("● COMPILED — press UPLOAD")
+                    self._log("Compiled — press UPLOAD to flash")
             finally:
                 self._busy = False
                 self.after(0, lambda: self.upload_btn.configure(state="normal"))
@@ -2414,10 +2416,7 @@ class App(tk.Tk):
         if self._busy:
             return
         if not self._firmware_ready():
-            messagebox.showwarning(
-                "Flash",
-                "No matching compiled firmware.\nPress COMPILE first (or UPLOAD to do both).",
-            )
+            self._set_status("No firmware — COMPILE first")
             return
         fw = Path(self._fw_path)  # type: ignore[arg-type]
         self._busy = True
@@ -2427,8 +2426,7 @@ class App(tk.Tk):
             try:
                 if self._run_flash(fw):
                     self._set_progress(100)
-                    self._set_status("Done")
-                    self.after(0, lambda: messagebox.showinfo("Upload", "Flash completed."))
+                    self._set_status("● FLASH OK")
                 else:
                     self._set_progress(0)
                     self._set_status("Flash failed")
@@ -2450,7 +2448,7 @@ class App(tk.Tk):
         if self._busy:
             return
         if self._firmware_ready():
-            self._log("Using precompiled firmware…")
+            self._log("Using precompiled firmware")
             self.flash_only()
             return
         if not self._validate_before_build():
@@ -2468,12 +2466,12 @@ class App(tk.Tk):
                 self._log("Convert → compile → flash")
                 fw = self._run_compile()
                 if fw is None:
+                    self._set_status("Compile failed")
                     self.after(0, lambda: messagebox.showerror("Upload", "Compile failed — see log."))
                     return
                 if self._run_flash(fw):
                     self._set_progress(100)
-                    self._set_status("Done")
-                    self.after(0, lambda: messagebox.showinfo("Upload", "Flash completed."))
+                    self._set_status("● FLASH OK")
                 else:
                     self._set_progress(0)
                     self._set_status("Flash failed")
