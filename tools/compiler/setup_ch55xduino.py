@@ -21,12 +21,14 @@ from urllib.request import urlretrieve
 
 HERE = Path(__file__).resolve().parent
 CLI_DIR = HERE / "arduino-cli"
-DATA_DIR = HERE / "arduino-data"
+DATA_DIR = HERE / "arduino-data"  # --config-dir equivalent via env
 INDEX_URL = (
     "https://raw.githubusercontent.com/DeqingSun/ch55xduino/ch55xduino/"
     "package_ch55xduino_mcs51_index.json"
 )
 
+# Official arduino-cli release naming
+# https://github.com/arduino/arduino-cli/releases
 CLI_VERSION = "1.2.0"
 
 
@@ -72,6 +74,7 @@ def ensure_cli() -> Path:
     archive.unlink(missing_ok=True)
 
     if not exe.is_file():
+        # sometimes nested
         found = list(CLI_DIR.rglob("arduino-cli*"))
         for f in found:
             if f.is_file() and "arduino-cli" in f.name:
@@ -108,6 +111,11 @@ def run_cli(exe: Path, *args: str) -> None:
 
 
 def patch_sdcc_sh() -> None:
+    """
+    Upstream sdcc.sh uses bash arrays (FILTERED_ARGS=()) which busybox ash
+    on Windows cannot parse → "syntax error: unexpected (".
+    Overwrite with our ash-compatible patch after every install.
+    """
     patch = HERE / "patches" / "sdcc.sh"
     if not patch.is_file():
         print(f"WARNING: missing patch {patch}")

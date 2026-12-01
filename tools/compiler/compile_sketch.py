@@ -69,6 +69,7 @@ def ensure_sdcc_patch() -> None:
             print(f"Could not patch {target}: {e}", file=sys.stderr, flush=True)
 
 
+
 def attach_hid_keyboard_library(sketch: Path) -> None:
     import shutil
     base = DATA_DIR / "packages" / "CH55xDuino" / "hardware" / "mcs51"

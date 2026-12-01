@@ -10,7 +10,7 @@ pyinstaller --noconfirm --onefile --windowed --name DuckyCH552 ^
   --hidden-import=ssl --hidden-import=certifi ^
   --hidden-import=tarfile --hidden-import=zipfile --hidden-import=platform ^
   --hidden-import=json --hidden-import=threading --hidden-import=tempfile ^
-  ducky_ch552.py
+  --hidden-import=ducky_core ducky_ch552.py
 echo.
 echo Built: dist\DuckyCH552.exe
 echo On first run, tools are copied next to the EXE and the compiler installs there.

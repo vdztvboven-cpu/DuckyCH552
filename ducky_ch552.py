@@ -27,7 +27,7 @@ from urllib.request import Request, urlopen, urlretrieve  # noqa: F401
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.7.0"
 GITHUB_REPO = "vdztvboven-cpu/DuckyCH552"
 GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ZADIG_URL = "https://zadig.akeo.ie/"
@@ -754,6 +754,89 @@ REM Layout: us
 REM
 """
 
+# Full payload templates (NEW menu)
+TEMPLATES = {
+    "Documentation header": DOC_TEMPLATE,
+    "Open PowerShell": """REM Title: Open PowerShell
+REM Target: Windows
+REM Layout: us
+REM
+GUI r
+DELAY 500
+STRING powershell
+ENTER
+DELAY 1000
+""",
+    "Open CMD": """REM Title: Open CMD
+REM Target: Windows
+REM Layout: us
+REM
+GUI r
+DELAY 500
+STRING cmd
+ENTER
+DELAY 800
+""",
+    "Open Notepad": """REM Title: Open Notepad
+REM Target: Windows
+REM Layout: us
+REM
+GUI r
+DELAY 500
+STRING notepad
+ENTER
+DELAY 800
+""",
+    "Run dialog + type": """REM Title: Run dialog
+REM Target: Windows
+REM Layout: us
+REM
+GUI r
+DELAY 500
+STRING 
+""",
+    "Hello World (Notepad)": """REM Title: Hello World
+REM Target: Windows
+REM Layout: us
+REM
+GUI r
+DELAY 500
+STRING notepad
+ENTER
+DELAY 900
+STRING Hello from DuckyCH552!
+ENTER
+""",
+    "Rickroll": """REM Title: Rickroll
+REM Target: Windows
+REM Layout: us
+REM
+GUI r
+DELAY 500
+STRING https://www.youtube.com/watch?v=dQw4w9WgXcQ
+ENTER
+""",
+    "WiFi profile dump (skeleton)": """REM Title: WiFi profile dump (skeleton)
+REM Author: 
+REM Description: Lists saved WiFi profiles to a file on Desktop. Edit as needed.
+REM Target: Windows
+REM Layout: us
+REM WARNING: For authorized testing only.
+REM
+GUI r
+DELAY 500
+STRING powershell
+ENTER
+DELAY 1200
+STRING netsh wlan show profiles
+ENTER
+DELAY 800
+STRING netsh wlan export profile key=clear folder=$env:USERPROFILE\\Desktop
+ENTER
+""",
+    "Empty": "",
+}
+
 TIPS = [
     (r"^STRING\s+$", "Empty STRING does nothing — add text after STRING."),
     (r"^DELAY\s+0\s*$", "DELAY 0 is a no-op."),
@@ -843,6 +926,18 @@ class App(tk.Tk):
         self.script.bind("<Control-Y>", self._redo)
         self.script.bind("<Control-Shift-z>", self._redo)
         self.script.bind("<Control-Shift-Z>", self._redo)
+        self.script.bind("<Control-f>", self._find_dialog)
+        self.script.bind("<Control-F>", self._find_dialog)
+        self.script.bind("<Control-h>", self._replace_dialog)
+        self.script.bind("<Control-H>", self._replace_dialog)
+        self.script.bind("<Control-g>", self._goto_line_dialog)
+        self.script.bind("<Control-G>", self._goto_line_dialog)
+        self.bind_all("<Control-f>", self._find_dialog)
+        self.bind_all("<Control-F>", self._find_dialog)
+        self.bind_all("<Control-h>", self._replace_dialog)
+        self.bind_all("<Control-H>", self._replace_dialog)
+        self.bind_all("<Control-g>", self._goto_line_dialog)
+        self.bind_all("<Control-G>", self._goto_line_dialog)
         self.after(100, self._update_runtime)
         try:
             self.key_delay.trace_add("write", lambda *_: self._update_runtime())
@@ -889,9 +984,10 @@ class App(tk.Tk):
         ttk.Button(row, text="CHECK", command=self.check_script).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row, text="SAVE .INO", command=self.save_ino).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row, text="OPEN", command=self.open_script).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="NEW", command=self.new_with_template).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row, text="NEW", command=self.show_templates_menu).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row, text="SNIPPETS", command=self.show_snippets_menu).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="EXPORT", command=self.export_zip).pack(side=tk.LEFT)
+        ttk.Button(row, text="FIND", command=self._find_dialog).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row, text="EXPORT", command=self.show_export_menu).pack(side=tk.LEFT)
 
         prog = ttk.Frame(top)
         prog.pack(fill=tk.X, pady=(4, 0))
@@ -1298,7 +1394,9 @@ class App(tk.Tk):
             ("Check & live issues", "Issues update as you type. Use Check script for a full report."),
             ("Snippets", "Insert common patterns (GUI r, notepad, …) from the Snippets menu."),
             ("Upload", "Put CH552 in BOOT mode (status turns ready), then Upload — or enable Auto-upload."),
-            ("Export zip", "Compile and save .hex/.bin + source as a zip without flashing."),
+            ("Export", "Full package / firmware only / source zip / script. Use the EXPORT menu."),
+            ("Find / Replace", "Ctrl+F find, Ctrl+H replace, Ctrl+G go to line."),
+            ("Templates", "NEW menu: PowerShell, CMD, Notepad, WiFi skeleton, and more."),
             ("Settings", "Themes, portable mode, toolchain install, update check."),
         ]
         for title, body in steps:
@@ -1584,16 +1682,315 @@ class App(tk.Tk):
         self._highlight_all()
         self._update_runtime()
 
-    def new_with_template(self) -> None:
+    def show_templates_menu(self) -> None:
+        menu = tk.Menu(self, tearoff=0)
+        t = getattr(self, "_theme", THEMES["cyber"])
+        try:
+            menu.configure(bg=t["panel"], fg=t["fg"], activebackground=t["accent"], activeforeground=t.get("on_accent", "#000"))
+        except tk.TclError:
+            pass
+        for name in TEMPLATES:
+            menu.add_command(label=name, command=lambda n=name: self.apply_template(n))
+        try:
+            menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
+        finally:
+            menu.grab_release()
+
+    def apply_template(self, name: str) -> None:
+        body = TEMPLATES.get(name, DOC_TEMPLATE)
         if self.script.get("1.0", tk.END).strip():
-            if not messagebox.askyesno("New", "Replace current script with documentation template?"):
+            if not messagebox.askyesno("New template", f"Replace current script with:\n{name}?"):
                 return
         self.script.edit_separator()
         self.script.delete("1.0", tk.END)
-        self.script.insert("1.0", DOC_TEMPLATE)
+        self.script.insert("1.0", body)
         self.script.edit_separator()
         self._highlight_all()
         self._update_runtime()
+        self._log(f"Template: {name}")
+
+    def new_with_template(self) -> None:
+        self.apply_template("Documentation header")
+
+    # ------------------------------------------------------------------
+    # Find / Replace / Go to line
+    # ------------------------------------------------------------------
+
+    def _find_dialog(self, event=None):
+        self._open_find_replace(replace=False)
+        return "break"
+
+    def _replace_dialog(self, event=None):
+        self._open_find_replace(replace=True)
+        return "break"
+
+    def _goto_line_dialog(self, event=None):
+        win = tk.Toplevel(self)
+        win.title("GO TO LINE")
+        win.geometry("280x120")
+        win.transient(self)
+        win.resizable(False, False)
+        t = getattr(self, "_theme", THEMES["cyber"])
+        win.configure(bg=t["bg"])
+        f = ttk.Frame(win, padding=16)
+        f.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(f, text="LINE NUMBER").pack(anchor=tk.W)
+        var = tk.StringVar()
+        ent = ttk.Entry(f, textvariable=var, width=12)
+        ent.pack(anchor=tk.W, pady=6)
+        ent.focus_set()
+
+        def go(_event=None):
+            s = var.get().strip()
+            if not s.isdigit():
+                return
+            line = max(1, int(s))
+            idx = f"{line}.0"
+            self.script.mark_set(tk.INSERT, idx)
+            self.script.see(idx)
+            self.script.tag_remove("find_hit", "1.0", tk.END)
+            self.script.tag_add("find_hit", idx, f"{line}.end")
+            self.script.tag_config("find_hit", background=t.get("accent", "#ff1a1a"), foreground=t.get("on_accent", "#000"))
+            win.destroy()
+
+        ent.bind("<Return>", go)
+        ttk.Button(f, text="GO", style="Accent.TButton", command=go).pack(anchor=tk.E, pady=(8, 0))
+        return "break"
+
+    def _open_find_replace(self, replace: bool = False) -> None:
+        if getattr(self, "_find_win", None) is not None:
+            try:
+                if self._find_win.winfo_exists():
+                    self._find_win.lift()
+                    self._find_win.focus_force()
+                    return
+            except tk.TclError:
+                pass
+
+        win = tk.Toplevel(self)
+        self._find_win = win
+        win.title("REPLACE" if replace else "FIND")
+        win.geometry("420x200" if replace else "420x150")
+        win.transient(self)
+        win.resizable(False, False)
+        t = getattr(self, "_theme", THEMES["cyber"])
+        win.configure(bg=t["bg"])
+        f = ttk.Frame(win, padding=16)
+        f.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(f, text="FIND").grid(row=0, column=0, sticky=tk.W, pady=3)
+        find_var = tk.StringVar()
+        find_ent = ttk.Entry(f, textvariable=find_var, width=36)
+        find_ent.grid(row=0, column=1, columnspan=3, sticky=tk.EW, pady=3, padx=(8, 0))
+        find_ent.focus_set()
+
+        repl_var = tk.StringVar()
+        if replace:
+            ttk.Label(f, text="REPLACE").grid(row=1, column=0, sticky=tk.W, pady=3)
+            ttk.Entry(f, textvariable=repl_var, width=36).grid(
+                row=1, column=1, columnspan=3, sticky=tk.EW, pady=3, padx=(8, 0)
+            )
+
+        case_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(f, text="MATCH CASE", variable=case_var).grid(
+            row=2 if replace else 1, column=1, sticky=tk.W, pady=(6, 0)
+        )
+
+        def _clear_hits():
+            self.script.tag_remove("find_hit", "1.0", tk.END)
+
+        def _do_find(from_insert: bool = True, backwards: bool = False) -> bool:
+            needle = find_var.get()
+            if not needle:
+                return False
+            _clear_hits()
+            start = self.script.index(tk.INSERT) if from_insert else "1.0"
+            if not from_insert:
+                start = "1.0"
+            kwargs = {}
+            if not case_var.get():
+                # tk search is case-sensitive by default; use nocase
+                kwargs["nocase"] = 1
+            if backwards:
+                pos = self.script.search(needle, start, stopindex="1.0", backwards=True, **kwargs)
+            else:
+                pos = self.script.search(needle, start, stopindex=tk.END, **kwargs)
+            if not pos:
+                # wrap
+                if backwards:
+                    pos = self.script.search(needle, tk.END, stopindex="1.0", backwards=True, **kwargs)
+                else:
+                    pos = self.script.search(needle, "1.0", stopindex=tk.END, **kwargs)
+            if not pos:
+                self._set_status("Not found")
+                return False
+            end = f"{pos}+{len(needle)}c"
+            self.script.tag_add("find_hit", pos, end)
+            self.script.tag_config(
+                "find_hit",
+                background=t.get("accent", "#ff1a1a"),
+                foreground=t.get("on_accent", "#0a0a0a"),
+            )
+            self.script.mark_set(tk.INSERT, end if not backwards else pos)
+            self.script.see(pos)
+            self._set_status(f"Found @ {pos}")
+            return True
+
+        def find_next(_e=None):
+            # move past current hit
+            self.script.mark_set(tk.INSERT, self.script.index(tk.INSERT) + " +1c")
+            _do_find(from_insert=True)
+            return "break"
+
+        def find_prev(_e=None):
+            _do_find(from_insert=True, backwards=True)
+            return "break"
+
+        def replace_one(_e=None):
+            needle = find_var.get()
+            if not needle:
+                return
+            try:
+                ranges = self.script.tag_ranges("find_hit")
+                if ranges:
+                    self.script.edit_separator()
+                    self.script.delete(ranges[0], ranges[1])
+                    self.script.insert(ranges[0], repl_var.get())
+                    self.script.edit_separator()
+                    self._highlight_all()
+            except Exception:
+                pass
+            find_next()
+
+        def replace_all(_e=None):
+            needle = find_var.get()
+            if not needle:
+                return
+            content = self.script.get("1.0", tk.END)
+            if not case_var.get():
+                # simple case-insensitive replace
+                import re as _re
+                new_content, n = _re.subn(_re.escape(needle), repl_var.get(), content, flags=_re.IGNORECASE)
+            else:
+                new_content, n = content.replace(needle, repl_var.get()), content.count(needle)
+            if n:
+                self.script.edit_separator()
+                self.script.delete("1.0", tk.END)
+                self.script.insert("1.0", new_content.rstrip("\n") + ("\n" if content.endswith("\n") else ""))
+                self.script.edit_separator()
+                self._highlight_all()
+                self._set_status(f"Replaced {n} occurrence(s)")
+            else:
+                self._set_status("Nothing to replace")
+
+        btn_row = 3 if replace else 2
+        bf = ttk.Frame(f)
+        bf.grid(row=btn_row, column=0, columnspan=4, sticky=tk.E, pady=(12, 0))
+        ttk.Button(bf, text="FIND NEXT", command=find_next).pack(side=tk.LEFT, padx=3)
+        ttk.Button(bf, text="FIND PREV", command=find_prev).pack(side=tk.LEFT, padx=3)
+        if replace:
+            ttk.Button(bf, text="REPLACE", command=replace_one).pack(side=tk.LEFT, padx=3)
+            ttk.Button(bf, text="REPLACE ALL", style="Accent.TButton", command=replace_all).pack(side=tk.LEFT, padx=3)
+        else:
+            ttk.Button(bf, text="CLOSE", command=win.destroy).pack(side=tk.LEFT, padx=3)
+
+        find_ent.bind("<Return>", find_next)
+        win.bind("<Escape>", lambda e: win.destroy())
+        f.columnconfigure(1, weight=1)
+
+    # ------------------------------------------------------------------
+    # Export menu
+    # ------------------------------------------------------------------
+
+    def show_export_menu(self) -> None:
+        menu = tk.Menu(self, tearoff=0)
+        t = getattr(self, "_theme", THEMES["cyber"])
+        try:
+            menu.configure(bg=t["panel"], fg=t["fg"], activebackground=t["accent"], activeforeground=t.get("on_accent", "#000"))
+        except tk.TclError:
+            pass
+        menu.add_command(label="Full package (.zip: script + .ino + firmware)", command=self.export_zip)
+        menu.add_command(label="Firmware only (.hex / .bin)", command=self.export_firmware_only)
+        menu.add_command(label="Source zip (script + .ino)", command=self.export_source_zip)
+        menu.add_command(label="Save DuckyScript (.txt)", command=self.save_script_txt)
+        try:
+            menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
+        finally:
+            menu.grab_release()
+
+    def save_script_txt(self) -> None:
+        path = filedialog.asksaveasfilename(
+            defaultextension=".txt",
+            filetypes=[("DuckyScript", "*.txt"), ("All", "*.*")],
+            initialfile="payload.txt",
+        )
+        if not path:
+            return
+        Path(path).write_text(self.script.get("1.0", tk.END), encoding="utf-8")
+        self._log(f"Saved {path}")
+        self._set_status("Script saved")
+
+    def export_source_zip(self) -> None:
+        dest = filedialog.asksaveasfilename(
+            defaultextension=".zip",
+            filetypes=[("Zip", "*.zip")],
+            initialfile="payload_source.zip",
+        )
+        if not dest:
+            return
+        ino = self._ino_text()
+        script_src = self.script.get("1.0", tk.END)
+        with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("payload.txt", script_src)
+            z.writestr("payload/payload.ino", ino)
+            z.writestr("README.txt", f"DuckyCH552 source export\nVersion {APP_VERSION}\nLayout: {self.layout_var.get()}\n")
+        self._log(f"Source zip: {dest}")
+        self._set_status("Source export done")
+        messagebox.showinfo("Export", f"Saved:\n{dest}")
+
+    def export_firmware_only(self) -> None:
+        if not toolchain_ready():
+            messagebox.showwarning("Export", "Install the compiler first (Settings).")
+            return
+        dest_dir = filedialog.askdirectory(title="Save firmware files to folder")
+        if not dest_dir:
+            return
+        dest_dir = Path(dest_dir)
+
+        def work() -> None:
+            try:
+                self._set_status("Export compile…")
+                self._set_progress(10)
+                ino = self._ino_text()
+                work_dir = Path(tempfile.mkdtemp(prefix="ch552_exp_"))
+                sketch = work_dir / "payload"
+                sketch.mkdir()
+                (sketch / "payload.ino").write_text(ino, encoding="utf-8")
+                attach_hid_keyboard_library(sketch)
+                out = work_dir / "out"
+                rc, out_txt = run_python_script(
+                    COMPILE_SCRIPT, [str(sketch), "--out", str(out)], timeout=300
+                )
+                if out_txt.strip():
+                    self._log(out_txt.strip())
+                if rc != 0:
+                    self._set_status("Export compile failed")
+                    self.after(0, lambda: messagebox.showerror("Export", "Compile failed"))
+                    return
+                saved = []
+                for p in out.rglob("*"):
+                    if p.is_file() and p.suffix.lower() in (".hex", ".bin", ".elf"):
+                        target = dest_dir / p.name
+                        shutil.copy2(p, target)
+                        saved.append(str(target))
+                self._set_progress(100)
+                self._set_status("Firmware export done")
+                self._log("Exported: " + ", ".join(saved))
+                self.after(0, lambda: messagebox.showinfo("Export", "Saved:\n" + "\n".join(saved)))
+            finally:
+                self._set_progress(0)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def export_zip(self) -> None:
         if not toolchain_ready():
@@ -1627,11 +2024,15 @@ class App(tk.Tk):
                     self._set_status("Export compile failed")
                     self.after(0, lambda: messagebox.showerror("Export", "Compile failed"))
                     return
-                import zipfile as zf
                 script_src = self.script.get("1.0", tk.END)
-                with zf.ZipFile(dest, "w", zf.ZIP_DEFLATED) as z:
+                with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
                     z.writestr("payload.txt", script_src)
                     z.writestr("payload/payload.ino", ino)
+                    z.writestr(
+                        "README.txt",
+                        f"DuckyCH552 full export\nVersion {APP_VERSION}\nLayout: {self.layout_var.get()}\n"
+                        "Flash the .hex/.bin from firmware/ with the device in BOOT mode.\n",
+                    )
                     for p in out.rglob("*"):
                         if p.is_file():
                             z.write(p, arcname=f"firmware/{p.name}")

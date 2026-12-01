@@ -55,6 +55,7 @@ def main() -> int:
         env["ARDUINO_DIRECTORIES_DOWNLOADS"] = str(DATA_DIR / "staging")
         env["ARDUINO_DIRECTORIES_USER"] = str(DATA_DIR / "user")
 
+    # Prefer --input-file for hex/bin produced by compile --export-binaries
     cmd = [
         str(exe),
         "upload",
@@ -78,6 +79,7 @@ def main() -> int:
         print(r.stderr, end="" if r.stderr.endswith("\n") else "\n", flush=True)
     if r.returncode != 0:
         print(f"upload exit {r.returncode}", flush=True)
+        # Fallback message for pyusb path users
         print(
             "Tip: chip in BOOT mode. Windows: Zadig libusb on PID 55E0.",
             flush=True,
