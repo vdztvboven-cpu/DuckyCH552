@@ -1,3 +1,6 @@
+
+[Code Guide](code-guide.md)
+
 # DuckyCH552
 
 Paste **DuckyScript** → **Upload** to a CH552 (convert + compile with ch55xduino + flash).
