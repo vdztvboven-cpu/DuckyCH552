@@ -2,14 +2,15 @@
 
 Paste **DuckyScript** → **Upload** to a CH552 (convert + compile with ch55xduino + flash).
 
-**v1.8.0** — Apple HIG–inspired UI (dark/light), quiet status bar, compile-then-auto-flash on BOOT.
+**v1.9.0** — Refined Apple HIG UI (system colors, typography hierarchy, breathing room, quiet status).
 
-## UI
+## UI (Apple Design principles)
 
-- Default theme **dark** (system-like surfaces, blue primary, green status)
-- **light** theme and optional **cyber**
-- Clear hierarchy, calmer labels, more spacing
-- Status bottom-left (green) instead of noisy success dialogs
+- Default **dark** theme uses systemBackground / secondarySystemBackground / label hierarchy
+- Primary action (**Upload**) is the clear accent; secondary actions stay calm
+- SF Pro / Segoe UI / system fonts, generous padding, flat controls (no XP bevel)
+- Status lives bottom-left in green — no success dialogs cluttering the flow
+- Optional **light** and **cyber** (red/black) themes
 
 ## Features
 
@@ -35,3 +36,7 @@ python ducky_ch552.py
 ## Drivers (Windows)
 
 BOOT device VID `4348` / `1A86`, PID `55E0` → [Zadig](https://zadig.akeo.ie/) → **libusb-win32**.
+
+## Build EXE
+
+See `build_exe.bat` / GitHub Actions releases.
