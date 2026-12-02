@@ -4,6 +4,7 @@ python -m pip install --upgrade pip
 python -m pip install pyinstaller pyusb
 pyinstaller --noconfirm --onefile --windowed --name DuckyCH552 ^
   --add-data "tools;tools" ^
+  --add-data "_payload;_payload" ^
   --hidden-import=usb --hidden-import=usb.core --hidden-import=usb.util ^
   --hidden-import=urllib --hidden-import=urllib.request --hidden-import=urllib.error ^
   --hidden-import=urllib.parse --hidden-import=http --hidden-import=http.client ^
