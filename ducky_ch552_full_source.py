@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 DuckyCH552 – paste DuckyScript → Upload to CH552
-Layouts, script check, bootloader status, progress, theme, auto-update.
+Layouts, script check, bootloader status, progress, theme, toolchain install.
 """
 
 from __future__ import annotations
@@ -27,9 +27,8 @@ from urllib.request import Request, urlopen, urlretrieve  # noqa: F401
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.9.2"
 GITHUB_REPO = "vdztvboven-cpu/DuckyCH552"
-GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ZADIG_URL = "https://zadig.akeo.ie/"
 
 # ---------------------------------------------------------------------------
@@ -282,37 +281,6 @@ def bootloader_present() -> tuple[bool, str]:
     return False, msg
 
 
-def check_for_update() -> tuple[bool, str, str]:
-    """
-    Returns (update_available, message, release_url).
-    Doable via public GitHub API (no token).
-    """
-    try:
-        req = Request(GITHUB_API, headers={"User-Agent": f"DuckyCH552/{APP_VERSION}"})
-        with urlopen(req, timeout=8) as r:
-            data = json.loads(r.read().decode("utf-8"))
-        tag = (data.get("tag_name") or "").lstrip("v")
-        url = data.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases"
-        if not tag:
-            return False, "No release tag found", url
-        # Ignore prerelease build-* tags for "latest version"
-        if tag.startswith("build-"):
-            return False, f"Latest is build tag {tag}", url
-        if _version_tuple(tag) > _version_tuple(APP_VERSION):
-            return True, f"Update available: v{tag} (you have v{APP_VERSION})", url
-        return False, f"Up to date (v{APP_VERSION})", url
-    except Exception as e:
-        return False, f"Update check failed: {e}", f"https://github.com/{GITHUB_REPO}/releases"
-
-
-def _version_tuple(s: str) -> tuple:
-    parts = []
-    for p in re.split(r"[^\d]+", s.strip()):
-        if p.isdigit():
-            parts.append(int(p))
-    while len(parts) < 3:
-        parts.append(0)
-    return tuple(parts[:3])
 
 
 # ---------------------------------------------------------------------------
@@ -1007,9 +975,7 @@ class App(tk.Tk):
         self._build()
         self._apply_theme(self.theme_var.get())
         self.after(200, self._first_launch_check)
-        self.after(600, self._maybe_tour)
         self.after(400, self._poll_device)
-        self.after(1500, self._maybe_check_update)
 
     def _build(self) -> None:
         self._style = ttk.Style(self)
@@ -1416,24 +1382,6 @@ class App(tk.Tk):
         return self._fw_script_hash == self._script_hash()
 
 
-    def _maybe_check_update(self) -> None:
-        if self.cfg.get("skip_update_check"):
-            return
-
-        def work() -> None:
-            available, msg, url = check_for_update()
-            self._log(msg)
-            if available:
-                self.after(
-                    0,
-                    lambda: self._offer_update(msg, url),
-                )
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _offer_update(self, msg: str, url: str) -> None:
-        if messagebox.askyesno("Update available", f"{msg}\n\nOpen releases page?"):
-            webbrowser.open(url)
 
     def _first_launch_check(self) -> None:
         if self.cfg.get("setup_done") and toolchain_ready():
@@ -1470,7 +1418,6 @@ class App(tk.Tk):
             fill=tk.X, pady=3
         )
         ttk.Button(f, text="Detect CH552 in BOOT", command=self.detect).pack(fill=tk.X, pady=3)
-        ttk.Button(f, text="Check for updates", command=self.manual_update_check).pack(fill=tk.X, pady=3)
 
         ttk.Separator(f).pack(fill=tk.X, pady=10)
         ttk.Label(f, text="Portable", style="Section.TLabel").pack(anchor=tk.W)
@@ -1525,16 +1472,6 @@ class App(tk.Tk):
             pass
         self._log(f"Portable mode {'ON' if self.portable_var.get() else 'OFF'} → {ROOT}")
 
-    def manual_update_check(self) -> None:
-        def work() -> None:
-            available, msg, url = check_for_update()
-            self._log(msg)
-            if available:
-                self.after(0, lambda: self._offer_update(msg, url))
-            else:
-                self.after(0, lambda: messagebox.showinfo("Updates", msg))
-
-        threading.Thread(target=work, daemon=True).start()
 
     def install_toolchain(self, then_mark: bool = False) -> None:
         def work() -> None:
@@ -1586,30 +1523,6 @@ class App(tk.Tk):
             )
 
 
-    def _maybe_tour(self) -> None:
-        if self.cfg.get("tour_done"):
-            return
-        if messagebox.askyesno(
-            "Product tour",
-            "Welcome to DuckyCH552!\n\nTake a 30-second tour of the editor features?",
-        ):
-            self._run_tour()
-        self.cfg["tour_done"] = True
-        save_config(self.cfg)
-
-    def _run_tour(self) -> None:
-        steps = [
-            ("Script editor", "Paste or write DuckyScript here. Keywords are highlighted; Tab autocompletes."),
-            ("Check & live issues", "Issues update as you type. Use Check script for a full report."),
-            ("Snippets", "Insert common patterns (GUI r, notepad, …) from the Snippets menu."),
-            ("Upload", "Put CH552 in BOOT mode (status turns ready), then Upload — or enable Auto-upload."),
-            ("Export", "Full package / firmware only / source zip / script. Use the EXPORT menu."),
-            ("Find / Replace", "Ctrl+F find, Ctrl+H replace, Ctrl+G go to line."),
-            ("Templates", "NEW menu: PowerShell, CMD, Notepad, WiFi skeleton, and more."),
-            ("Settings", "Themes, portable mode, toolchain install, update check."),
-        ]
-        for title, body in steps:
-            messagebox.showinfo(f"Tour — {title}", body)
 
     def _on_modified(self, event=None) -> None:
         try:

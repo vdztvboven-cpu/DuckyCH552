@@ -2,7 +2,7 @@
 
 Paste **DuckyScript** → **Upload** to a CH552 (convert + compile with ch55xduino + flash).
 
-**v1.9.0** — Refined Apple HIG UI (system colors, typography hierarchy, breathing room, quiet status).
+**v1.9.2** — Refined Apple HIG UI (system colors, typography hierarchy, breathing room, quiet status).
 
 ## UI (Apple Design principles)
 
@@ -19,7 +19,7 @@ Paste **DuckyScript** → **Upload** to a CH552 (convert + compile with ch55xdui
 - Templates, Find / Replace / Go to line (`Ctrl+F` · `Ctrl+H` · `Ctrl+G`)
 - **Compile** then auto-flash when BOOT is detected
 - Export: full package · firmware only · source zip · script
-- Portable mode + update check
+- Portable mode + toolchain install
 - CI: Windows + Linux releases
 
 ## Run
