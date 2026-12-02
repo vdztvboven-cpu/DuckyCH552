@@ -27,7 +27,7 @@ from urllib.request import Request, urlopen, urlretrieve  # noqa: F401
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-APP_VERSION = "1.9.2"
+APP_VERSION = "1.9.3"
 GITHUB_REPO = "vdztvboven-cpu/DuckyCH552"
 ZADIG_URL = "https://zadig.akeo.ie/"
 
@@ -1391,7 +1391,8 @@ class App(tk.Tk):
                 "First launch setup",
                 "Compiler tools are not installed yet.\n\n"
                 "Install arduino-cli + CH55xDuino (SDCC) now?\n"
-                "(Needs internet, one-time, ~50–100 MB)",
+                "(Needs internet, one-time, ~50–100 MB)\n\n"
+                "Afterwards use Settings → Install drivers for the USB driver.",
             ):
                 self.install_toolchain(then_mark=True)
             else:
@@ -1414,9 +1415,7 @@ class App(tk.Tk):
         ttk.Button(
             f, text="Install compiler (arduino-cli + ch55xduino)", command=self.install_toolchain
         ).pack(fill=tk.X, pady=3)
-        ttk.Button(f, text="Open Zadig (Windows USB drivers)", command=lambda: webbrowser.open(ZADIG_URL)).pack(
-            fill=tk.X, pady=3
-        )
+        ttk.Button(f, text="Install drivers", command=self.install_drivers).pack(fill=tk.X, pady=3)
         ttk.Button(f, text="Detect CH552 in BOOT", command=self.detect).pack(fill=tk.X, pady=3)
 
         ttk.Separator(f).pack(fill=tk.X, pady=10)
@@ -1452,7 +1451,7 @@ class App(tk.Tk):
         ttk.Separator(f).pack(fill=tk.X, pady=10)
         ttk.Label(
             f,
-            text="BOOT mode → Zadig → libusb  |  Upload uses arduino-cli",
+            text="Install drivers once · then put chip in BOOT and Upload",
             justify=tk.LEFT,
             style="Muted.TLabel",
         ).pack(anchor=tk.W)
@@ -1471,6 +1470,125 @@ class App(tk.Tk):
         except OSError:
             pass
         self._log(f"Portable mode {'ON' if self.portable_var.get() else 'OFF'} → {ROOT}")
+
+
+
+    def install_drivers(self) -> None:
+        """Install USB drivers for CH552 bootloader (Windows: Zadig, Linux: udev)."""
+        def work() -> None:
+            try:
+                if sys.platform == "win32":
+                    self._install_drivers_windows()
+                elif sys.platform.startswith("linux"):
+                    self._install_drivers_linux()
+                else:
+                    self.after(0, lambda: messagebox.showinfo(
+                        "Drivers",
+                        "On macOS install libusb with:\n  brew install libusb\nthen restart the app.",
+                    ))
+            except Exception as e:
+                self._log(f"Driver install error: {e}")
+                self.after(0, lambda: messagebox.showerror("Drivers", f"Driver install failed:\n{e}"))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _install_drivers_windows(self) -> None:
+        """Download Zadig if needed and launch it elevated."""
+        drivers_dir = TOOLS / "drivers"
+        drivers_dir.mkdir(parents=True, exist_ok=True)
+        zadig = drivers_dir / "zadig.exe"
+
+        if not zadig.is_file():
+            self._set_status("Downloading Zadig…")
+            self._log("Downloading Zadig…")
+            try:
+                # Official Zadig release (stable)
+                url = "https://github.com/pbatard/libwdi/releases/download/v1.5.1/zadig-2.9.exe"
+                req = Request(url, headers={"User-Agent": f"DuckyCH552/{APP_VERSION}"})
+                with urlopen(req, timeout=60) as r:
+                    data = r.read()
+                zadig.write_bytes(data)
+                self._log(f"Saved {zadig} ({len(data)} bytes)")
+            except Exception as e:
+                self._log(f"Download failed: {e}")
+                self.after(0, lambda: messagebox.showerror(
+                    "Drivers",
+                    "Could not download Zadig.\n\n"
+                    "Download it manually from:\nhttps://zadig.akeo.ie/\n\n"
+                    "Then: Options → List All Devices → select the BOOT device\n"
+                    "(VID 4348 or 1A86, PID 55E0) → install WinUSB or libusb-win32.",
+                ))
+                self._set_status("Driver download failed")
+                return
+
+        self._set_status("Launching Zadig…")
+        self._log("Launching Zadig (run as Administrator if prompted)")
+
+        # Launch elevated when possible
+        try:
+            import ctypes
+            # ShellExecute "runas" = elevate
+            rc = ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", str(zadig), None, str(drivers_dir), 1
+            )
+            if rc <= 32:
+                # Fallback: normal start
+                subprocess.Popen([str(zadig)], cwd=str(drivers_dir))
+        except Exception:
+            subprocess.Popen([str(zadig)], cwd=str(drivers_dir))
+
+        self.after(0, lambda: messagebox.showinfo(
+            "Install drivers",
+            "Zadig is opening.\n\n"
+            "1. Put the CH552 in BOOT mode (hold BOOT while plugging USB).\n"
+            "2. In Zadig: Options → List All Devices.\n"
+            "3. Select the device with VID 4348 or 1A86 and PID 55E0.\n"
+            "4. Choose WinUSB (or libusb-win32) and click Install / Replace Driver.\n\n"
+            "When done, close Zadig and press Upload.",
+        ))
+        self._set_status("Install driver in Zadig, then Upload")
+
+    def _install_drivers_linux(self) -> None:
+        """Install udev rules for CH552 bootloader access."""
+        rules = (
+            'SUBSYSTEM=="usb", ATTR{idVendor}=="4348", ATTR{idProduct}=="55e0", MODE="0666"\n'
+            'SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="55e0", MODE="0666"\n'
+        )
+        rule_path = Path("/etc/udev/rules.d/99-ch552-ducky.rules")
+        script = TOOLS / "drivers" / "install_udev.sh"
+        self._set_status("Installing udev rules…")
+        self._log("Installing udev rules for CH552…")
+
+        # Prefer the existing script; otherwise write rules via pkexec
+        try:
+            if script.is_file():
+                rc = subprocess.call(["pkexec", "bash", str(script)], timeout=60)
+            else:
+                # Write temp file then copy with pkexec
+                tmp = Path(tempfile.gettempdir()) / "99-ch552-ducky.rules"
+                tmp.write_text(rules, encoding="utf-8")
+                rc = subprocess.call(
+                    ["pkexec", "bash", "-c",
+                     f"cp '{tmp}' '{rule_path}' && udevadm control --reload-rules && udevadm trigger"],
+                    timeout=60,
+                )
+            if rc == 0:
+                self._set_status("Drivers (udev) installed")
+                self.after(0, lambda: messagebox.showinfo(
+                    "Drivers",
+                    "udev rules installed.\nUnplug and replug the CH552 in BOOT mode.",
+                ))
+            else:
+                self._set_status("udev install cancelled/failed")
+                self.after(0, lambda: messagebox.showwarning(
+                    "Drivers",
+                    "Could not install udev rules (cancelled or no permission).\n\n"
+                    "Run manually:\n"
+                    "  sudo bash tools/drivers/install_udev.sh",
+                ))
+        except Exception as e:
+            self._log(str(e))
+            self.after(0, lambda: messagebox.showerror("Drivers", str(e)))
 
 
     def install_toolchain(self, then_mark: bool = False) -> None:
