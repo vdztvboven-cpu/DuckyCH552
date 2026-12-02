@@ -27,7 +27,7 @@ from urllib.request import Request, urlopen, urlretrieve  # noqa: F401
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-APP_VERSION = "1.9.3"
+APP_VERSION = "1.9.4"
 GITHUB_REPO = "vdztvboven-cpu/DuckyCH552"
 ZADIG_URL = "https://zadig.akeo.ie/"
 
@@ -94,6 +94,27 @@ def save_config(cfg: dict) -> None:
         CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     except Exception:
         pass
+
+PAYLOAD_LIB = ROOT / "payload_library.json"
+
+
+def load_payload_library() -> list[dict]:
+    if PAYLOAD_LIB.is_file():
+        try:
+            data = json.loads(PAYLOAD_LIB.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+        except Exception:
+            pass
+    return []
+
+
+def save_payload_library(items: list[dict]) -> None:
+    try:
+        PAYLOAD_LIB.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
 
 
 def attach_hid_keyboard_library(sketch: Path) -> bool:
@@ -380,6 +401,49 @@ def _build_pt() -> dict[str, list]:
     return m
 
 
+
+def _build_se() -> dict[str, list]:
+    """Swedish QWERTY."""
+    m = _map_letters()
+    for d in "0123456789":
+        m[d] = [d, 0]
+    for r in [
+        ["å", "[", 0], ["Å", "[", 1], ["ä", "'", 0], ["Ä", "'", 1],
+        ["ö", ";", 0], ["Ö", ";", 1], ["§", "`", 0], ["½", "`", 1],
+        ["€", "5", 2], ["@", "2", 2], ["£", "3", 2], [" ", " ", 0],
+    ]:
+        m[r[0]] = [r[1], r[2]]
+    return m
+
+
+def _build_no() -> dict[str, list]:
+    """Norwegian QWERTY."""
+    m = _map_letters()
+    for d in "0123456789":
+        m[d] = [d, 0]
+    for r in [
+        ["å", "[", 0], ["Å", "[", 1], ["ø", ";", 0], ["Ø", ";", 1],
+        ["æ", "'", 0], ["Æ", "'", 1], ["@", "2", 2], ["£", "3", 2],
+        ["€", "5", 2], [" ", " ", 0],
+    ]:
+        m[r[0]] = [r[1], r[2]]
+    return m
+
+
+def _build_br() -> dict[str, list]:
+    """Brazilian ABNT2 (common chars)."""
+    m = _map_letters()
+    for d in "0123456789":
+        m[d] = [d, 0]
+    for r in [
+        ["ç", ";", 0], ["Ç", ";", 1], ["~", "'", 0], ["^", "'", 1],
+        ["á", "a", 2], ["é", "e", 2], ["í", "i", 2], ["ó", "o", 2], ["ú", "u", 2],
+        ["ã", "a", 1], ["õ", "o", 1],  # approx
+        ["@", "2", 2], ["£", "3", 2], ["§", "=", 2], [" ", " ", 0],
+    ]:
+        m[r[0]] = [r[1], r[2]]
+    return m
+
 LAYOUT_TABLES: dict[str, dict[str, list] | None] = {
     "us": None,
     "az": _build_azerty(),
@@ -388,6 +452,9 @@ LAYOUT_TABLES: dict[str, dict[str, list] | None] = {
     "es": _build_es(),
     "it": _build_it(),
     "pt": _build_pt(),
+    "se": _build_se(),
+    "no": _build_no(),
+    "br": _build_br(),
 }
 
 LAYOUT_NAMES = {
@@ -398,6 +465,9 @@ LAYOUT_NAMES = {
     "es": "Spanish QWERTY",
     "it": "Italian QWERTY",
     "pt": "Portuguese QWERTY",
+    "se": "Swedish QWERTY",
+    "no": "Norwegian QWERTY",
+    "br": "Brazilian ABNT2",
 }
 
 MODS = {
@@ -1024,6 +1094,14 @@ class App(tk.Tk):
         self.script.bind("<Control-H>", self._replace_dialog)
         self.script.bind("<Control-g>", self._goto_line_dialog)
         self.script.bind("<Control-G>", self._goto_line_dialog)
+        # Drag & drop .txt / .ds files
+        try:
+            self.script.drop_target_register("DND_Files")
+            self.script.dnd_bind("<<Drop>>", self._on_drop_files)
+        except Exception:
+            # tkinterdnd2 not required; fallback via bind_all for Windows shell drop is limited
+            self.script.bind("<Button-1>", lambda e: self.script.focus_set())
+
         self.bind_all("<Control-f>", self._find_dialog)
         self.bind_all("<Control-F>", self._find_dialog)
         self.bind_all("<Control-h>", self._replace_dialog)
@@ -1084,7 +1162,9 @@ class App(tk.Tk):
         ttk.Button(row, text="New", command=self.show_templates_menu).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row, text="Snippets", command=self.show_snippets_menu).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row, text="Find", command=self._find_dialog).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="Export", command=self.show_export_menu).pack(side=tk.LEFT)
+        ttk.Button(row, text="Library", command=self.show_payload_library).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row, text="Export", command=self.show_export_menu).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row, text="Shortcuts", command=self.show_shortcuts).pack(side=tk.LEFT)
 
         prog = ttk.Frame(top)
         prog.pack(fill=tk.X, pady=(2, 0))
@@ -1451,7 +1531,7 @@ class App(tk.Tk):
         ttk.Separator(f).pack(fill=tk.X, pady=10)
         ttk.Label(
             f,
-            text="Install drivers once · then put chip in BOOT and Upload",
+            text="Install drivers once · BOOT = magnet on USB while plugging · then Upload",
             justify=tk.LEFT,
             style="Muted.TLabel",
         ).pack(anchor=tk.W)
@@ -2410,7 +2490,7 @@ class App(tk.Tk):
 
     def _run_flash(self, fw_path: Path) -> bool:
         """Flash given firmware. Call from worker thread. Returns success."""
-        self._set_status("Flash…")
+        self._set_status("Flashing… 80%")
         self._set_progress(80)
         self._log(f"Flashing {fw_path}")
         self._log("Device must be in BOOT mode (hold boot, plug USB / reset).")
@@ -2421,14 +2501,171 @@ class App(tk.Tk):
             rc2, out2 = 1, "flash_firmware.py missing"
         if out2.strip():
             self._log(out2.strip())
+        self._set_progress(90)
+        self._set_status("Flashing… 90%")
         self._log(f"flash exit {rc2}")
         if rc2 != 0 and FLASHER.is_file():
             self._log("arduino-cli upload failed — trying pyusb flasher…")
+            self._set_progress(92)
             rc2, out2 = run_python_script(FLASHER, [fw_s], timeout=120)
             if out2.strip():
                 self._log(out2.strip())
             self._log(f"pyusb flash exit {rc2}")
+        self._set_progress(100 if rc2 == 0 else 0)
+        self._set_status("● FLASH OK" if rc2 == 0 else "Flash failed")
         return rc2 == 0
+
+
+    def show_payload_library(self) -> None:
+        """Save and load named payloads."""
+        win = tk.Toplevel(self)
+        win.title("Payload Library")
+        win.geometry("520x420")
+        win.transient(self)
+        t = getattr(self, "_theme", THEMES["dark"])
+        win.configure(bg=t["bg"])
+        f = ttk.Frame(win, padding=16)
+        f.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(f, text="Saved payloads", style="Section.TLabel").pack(anchor=tk.W)
+        listbox = tk.Listbox(f, height=12, activestyle="dotbox")
+        listbox.pack(fill=tk.BOTH, expand=True, pady=(6, 8))
+        listbox.configure(
+            bg=t.get("text_bg", "#000"),
+            fg=t.get("text_fg", "#fff"),
+            selectbackground=t["accent"],
+            selectforeground=t.get("on_accent", "#fff"),
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground=t.get("line", "#333"),
+            font=("Segoe UI", 10) if sys.platform == "win32" else ("SF Pro Text", 12),
+        )
+
+        items = load_payload_library()
+
+        def refresh() -> None:
+            listbox.delete(0, tk.END)
+            for it in items:
+                name = it.get("name", "Untitled")
+                desc = (it.get("description") or "").strip()
+                listbox.insert(tk.END, f"{name}  —  {desc}" if desc else name)
+
+        refresh()
+
+        def load_selected() -> None:
+            sel = listbox.curselection()
+            if not sel:
+                return
+            it = items[sel[0]]
+            self.script.delete("1.0", tk.END)
+            self.script.insert("1.0", it.get("script", ""))
+            self._highlight_all()
+            self._set_status(f"Loaded: {it.get('name', 'payload')}")
+            win.destroy()
+
+        def save_current() -> None:
+            dlg = tk.Toplevel(win)
+            dlg.title("Save payload")
+            dlg.geometry("400x200")
+            dlg.transient(win)
+            dlg.configure(bg=t["bg"])
+            ff = ttk.Frame(dlg, padding=14)
+            ff.pack(fill=tk.BOTH, expand=True)
+            ttk.Label(ff, text="Name").pack(anchor=tk.W)
+            name_var = tk.StringVar(value="My payload")
+            ttk.Entry(ff, textvariable=name_var).pack(fill=tk.X, pady=(2, 8))
+            ttk.Label(ff, text="Description").pack(anchor=tk.W)
+            desc_var = tk.StringVar()
+            ttk.Entry(ff, textvariable=desc_var).pack(fill=tk.X, pady=(2, 12))
+
+            def do_save() -> None:
+                name = name_var.get().strip() or "Untitled"
+                desc = desc_var.get().strip()
+                script = self.script.get("1.0", "end-1c")
+                items.append({"name": name, "description": desc, "script": script})
+                save_payload_library(items)
+                refresh()
+                dlg.destroy()
+                self._set_status(f"Saved: {name}")
+
+            ttk.Button(ff, text="Save", style="Accent.TButton", command=do_save).pack(anchor=tk.E)
+
+        def delete_selected() -> None:
+            sel = listbox.curselection()
+            if not sel:
+                return
+            name = items[sel[0]].get("name", "")
+            if messagebox.askyesno("Delete", f"Delete “{name}” from library?"):
+                items.pop(sel[0])
+                save_payload_library(items)
+                refresh()
+
+        btnrow = ttk.Frame(f)
+        btnrow.pack(fill=tk.X)
+        ttk.Button(btnrow, text="Load", style="Accent.TButton", command=load_selected).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(btnrow, text="Save current", command=save_current).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(btnrow, text="Delete", command=delete_selected).pack(side=tk.LEFT)
+
+        listbox.bind("<Double-Button-1>", lambda e: load_selected())
+
+    def show_shortcuts(self) -> None:
+        """Keyboard shortcuts overview."""
+        text = (
+            "Editor\n"
+            "  Ctrl+Z / Ctrl+Y     Undo / Redo\n"
+            "  Ctrl+F              Find\n"
+            "  Ctrl+H              Replace\n"
+            "  Ctrl+G              Go to line\n"
+            "  Tab / Ctrl+Space    Autocomplete\n"
+            "\n"
+            "Files\n"
+            "  Drag & drop         Drop a .txt or .ds file into the editor\n"
+            "  Open / Save .ino    Toolbar buttons\n"
+            "\n"
+            "Device\n"
+            "  Upload              Compile + flash when in BOOT\n"
+            "  Compile             Build firmware only\n"
+            "\n"
+            "BOOT mode\n"
+            "  Hold a magnet against the USB while plugging it in\n"
+            "  (or hold the BOOT button if your board has one).\n"
+        )
+        messagebox.showinfo("Shortcuts", text)
+
+    def _on_drop_files(self, event) -> None:
+        """Handle dropped files (tkinterdnd2 style)."""
+        try:
+            data = event.data
+            # data may be {path} or path list
+            paths = []
+            if data.startswith("{"):
+                import re as _re
+                paths = _re.findall(r"\{([^}]+)\}", data)
+            else:
+                paths = data.split()
+            for path in paths:
+                path = path.strip().strip("{}")
+                if path.lower().endswith((".txt", ".ds", ".duck", ".ino")):
+                    content = Path(path).read_text(encoding="utf-8", errors="replace")
+                    self.script.delete("1.0", tk.END)
+                    self.script.insert("1.0", content)
+                    self._highlight_all()
+                    self._set_status(f"Opened {Path(path).name}")
+                    break
+        except Exception as e:
+            self._log(f"Drop failed: {e}")
+
+    def open_dropped_or_file(self, path: str) -> None:
+        """Open a script file path into the editor."""
+        try:
+            content = Path(path).read_text(encoding="utf-8", errors="replace")
+            self.script.delete("1.0", tk.END)
+            self.script.insert("1.0", content)
+            self._highlight_all()
+            self._set_status(f"Opened {Path(path).name}")
+        except Exception as e:
+            messagebox.showerror("Open", str(e))
+
 
     def compile_only(self) -> None:
         """Compile payload and keep firmware ready for BOOT auto-flash or UPLOAD."""
@@ -2471,7 +2708,7 @@ class App(tk.Tk):
                                 0,
                                 lambda: messagebox.showerror(
                                     "Upload",
-                                    "Flash failed — chip in BOOT? Drivers OK? See log.",
+                                    "Flash failed — chip in BOOT (magnet on USB while plugging)? Drivers OK? See log.",
                                 ),
                             )
                 else:
@@ -2507,7 +2744,7 @@ class App(tk.Tk):
                         0,
                         lambda: messagebox.showerror(
                             "Upload",
-                            "Flash failed — chip in BOOT? Drivers OK? See log.",
+                            "Flash failed — chip in BOOT (magnet on USB while plugging)? Drivers OK? See log.",
                         ),
                     )
             finally:
@@ -2552,7 +2789,7 @@ class App(tk.Tk):
                         0,
                         lambda: messagebox.showerror(
                             "Upload",
-                            "Flash failed — chip in BOOT? Drivers OK? See log.",
+                            "Flash failed — chip in BOOT (magnet on USB while plugging)? Drivers OK? See log.",
                         ),
                     )
             finally:
