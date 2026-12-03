@@ -25,9 +25,9 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen, urlretrieve  # noqa: F401
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, scrolledtext, ttk
+from tkinter import filedialog, font as tkfont, messagebox, scrolledtext, ttk
 
-APP_VERSION = "1.9.4"
+APP_VERSION = "1.9.6"
 GITHUB_REPO = "vdztvboven-cpu/DuckyCH552"
 ZADIG_URL = "https://zadig.akeo.ie/"
 
@@ -833,47 +833,47 @@ ENTER"""
 # ---------------------------------------------------------------------------
 
 THEMES = {
-    # Apple HIG dark (default) — systemBackground / secondarySystemBackground / label hierarchy
+    # Flat, low-saturation palettes. The script text is the thing to look at,
+    # so nothing here is brighter than it needs to be.
     "dark": {
-        "bg": "#1c1c1e",          # systemBackground
-        "fg": "#ffffff",          # label
-        "panel": "#2c2c2e",       # secondarySystemBackground
-        "muted": "#8e8e93",       # secondaryLabel
-        "accent": "#0a84ff",      # systemBlue (dark)
+        "bg": "#232323",
+        "fg": "#e6e6e6",
+        "panel": "#313131",
+        "muted": "#9a9a9a",
+        "accent": "#3f6d9e",
         "on_accent": "#ffffff",
-        "line": "#38383a",        # separator
-        "ok": "#30d158",          # systemGreen
-        "text_bg": "#000000",
-        "text_fg": "#f5f5f7",
-        "log_bg": "#1c1c1e",
-        "log_fg": "#8e8e93",
-        "kw": "#64d2ff",          # systemCyan
-        "str": "#ff9f0a",         # systemOrange
-        "cmt": "#636366",
-        "num": "#bf5af2",         # systemPurple
-        "err": "#ff453a",         # systemRed
+        "line": "#3d3d3d",
+        "ok": "#7ba05b",
+        "text_bg": "#1b1b1b",
+        "text_fg": "#e6e6e6",
+        "log_bg": "#1b1b1b",
+        "log_fg": "#a6a6a6",
+        "kw": "#8aa9c9",
+        "str": "#b9a06a",
+        "cmt": "#7d7d7d",
+        "num": "#ab8fae",
+        "err": "#c4715f",
     },
-    # Apple HIG light
     "light": {
-        "bg": "#f2f2f7",          # systemGroupedBackground
-        "fg": "#000000",
-        "panel": "#ffffff",
-        "muted": "#6c6c70",
-        "accent": "#007aff",      # systemBlue
+        "bg": "#ececec",
+        "fg": "#1a1a1a",
+        "panel": "#fafafa",
+        "muted": "#5c5c5c",
+        "accent": "#2f5f9e",
         "on_accent": "#ffffff",
-        "line": "#c6c6c8",
-        "ok": "#34c759",
+        "line": "#b7b7b7",
+        "ok": "#3d7a3d",
         "text_bg": "#ffffff",
-        "text_fg": "#000000",
-        "log_bg": "#ffffff",
-        "log_fg": "#6c6c70",
-        "kw": "#007aff",
-        "str": "#c93400",
-        "cmt": "#8e8e93",
-        "num": "#af52de",
-        "err": "#ff3b30",
+        "text_fg": "#1a1a1a",
+        "log_bg": "#f5f5f5",
+        "log_fg": "#4a4a4a",
+        "kw": "#2f5f9e",
+        "str": "#8a5a00",
+        "cmt": "#767676",
+        "num": "#74407f",
+        "err": "#a83b2e",
     },
-    # Optional red/black accent (previous cyber, kept for preference)
+    # Dark background, red accent.
     "cyber": {
         "bg": "#0a0a0a", "fg": "#ff3b30", "panel": "#141414", "muted": "#a33a3a",
         "accent": "#ff3b30", "on_accent": "#ffffff", "line": "#2a1212",
@@ -998,9 +998,9 @@ ENTER
 }
 
 TIPS = [
-    (r"^STRING\s+$", "Empty STRING does nothing — add text after STRING."),
+    (r"^STRING\s+$", "Empty STRING does nothing, add text after STRING."),
     (r"^DELAY\s+0\s*$", "DELAY 0 is a no-op."),
-    (r"^DELAY\s+(\d{5,})", "Very large DELAY — target may look frozen."),
+    (r"^DELAY\s+(\d{5,})", "Very large DELAY, the target may look frozen."),
     (r"^REPEAT\b", "REPEAT needs a prior key/STRING/DELAY action."),
     (r"^STRING\s+.*[\"']", "Quotes in STRING are typed as characters."),
     (r"GUI\s+r", "GUI r opens Run dialog on Windows."),
@@ -1011,6 +1011,101 @@ TIPS = [
 # ---------------------------------------------------------------------------
 # GUI
 # ---------------------------------------------------------------------------
+
+def _mono_font(root: tk.Misc, size: int) -> tuple[str, int]:
+    """Plain monospace face from what is actually installed, not a brand name."""
+    try:
+        families = set(tkfont.families(root))
+    except Exception:
+        families = set()
+    for name in ("Consolas", "DejaVu Sans Mono", "Liberation Mono", "Menlo", "Courier New", "Courier"):
+        if name in families:
+            return (name, size)
+    return ("Courier", size)
+
+
+class _ButtonFlow(ttk.Frame):
+    """Left-aligned button bar that wraps instead of clipping.
+
+    A plain frame packs its buttons side by side; once the window is narrower
+    than the row, Tk clips the trailing buttons and they vanish. This frame
+    measures its children and reflows them onto extra lines as space shrinks,
+    so every action stays reachable at any window size.
+    """
+
+    def __init__(self, master: tk.Misc, line_gap: int = 6, **kwargs) -> None:
+        super().__init__(master, **kwargs)
+        self._items: list[tuple[tk.Widget, int, int]] = []  # widget, left pad, right pad
+        self._line_gap = line_gap
+        self._width = -1
+        self._reflow_job: str | None = None
+        self.pack_propagate(False)
+        self.bind("<Configure>", self._on_configure)
+
+    def add(self, widget: tk.Widget, padx: int | tuple[int, int] = 6) -> tk.Widget:
+        if isinstance(padx, tuple):
+            left, right = padx
+        else:
+            left = right = padx
+        self._items.append((widget, int(left), int(right)))
+        self._schedule()
+        return widget
+
+    def _on_configure(self, event: "tk.Event[tk.Misc]") -> None:
+        # Height-only changes (our own resize) must not trigger another reflow.
+        if abs(event.width - self._width) < 2:
+            return
+        self._width = event.width
+        self._schedule()
+
+    def _schedule(self) -> None:
+        if self._reflow_job is not None:
+            try:
+                self.after_cancel(self._reflow_job)
+            except Exception:
+                pass
+        self._reflow_job = self.after_idle(self._reflow)
+
+    def _reflow(self) -> None:
+        self._reflow_job = None
+        if not self._items:
+            return
+        width = self._width
+        if width <= 1:
+            # Not mapped yet — assume a comfortable width, <Configure> corrects it.
+            width = max(self.master.winfo_width() - 56, 0) or 1200
+
+        rows: list[list[tuple[tk.Widget, int]]] = []
+        row: list[tuple[tk.Widget, int]] = []
+        x = 0
+        for widget, left, right in self._items:
+            w = max(widget.winfo_reqwidth(), 1)
+            if row and x + left + w > width:
+                rows.append(row)
+                row, x = [], 0
+            row.append((widget, x + left))
+            x += left + w + right
+        if row:
+            rows.append(row)
+
+        y = 0
+        for line in rows:
+            h = max(widget.winfo_reqheight() for widget, _ in line)
+            for widget, wx in line:
+                widget.place(x=wx, y=y)
+            y += h + self._line_gap
+        height = max(y - self._line_gap, 0) if rows else 0
+        try:
+            current = int(self.cget("height"))
+        except (ValueError, TypeError, tk.TclError):
+            current = -1  # unset option reported as '' — treat as changed
+        if current != height:
+            self.configure(height=height)
+
+    def refresh(self) -> None:
+        """Re-measure (e.g. after a label text change)."""
+        self._schedule()
+
 
 class App(tk.Tk):
     def __init__(self) -> None:
@@ -1029,7 +1124,7 @@ class App(tk.Tk):
         self.status_var = tk.StringVar(value="Ready")
         self.device_var = tk.StringVar(value="No device")
         self.progress_var = tk.DoubleVar(value=0)
-        self.runtime_var = tk.StringVar(value="Runtime: —")
+        self.runtime_var = tk.StringVar(value="Runtime: -")
         self.tip_var = tk.StringVar(value="")
         self.live_issues_var = tk.StringVar(value="")
         self._ac_win = None
@@ -1054,14 +1149,14 @@ class App(tk.Tk):
         except tk.TclError:
             pass
 
-        # Generous outer padding — HIG: breathing room, never cramped
-        top = ttk.Frame(self, padding=(28, 22))
+        # Tight outer padding: the script area should get the space.
+        top = ttk.Frame(self, padding=(12, 10))
         top.pack(fill=tk.BOTH, expand=True)
         self._main = top
 
-        # Header — clear hierarchy, calm secondary labels
+        # Header: name, version, device state, settings
         hdr = ttk.Frame(top)
-        hdr.pack(fill=tk.X, pady=(0, 12))
+        hdr.pack(fill=tk.X, pady=(0, 6))
         ttk.Label(hdr, text="DuckyCH552", style="Title.TLabel").pack(side=tk.LEFT)
         ttk.Label(hdr, text=f"v{APP_VERSION}", style="Muted.TLabel").pack(side=tk.LEFT, padx=(12, 0))
         ttk.Label(hdr, textvariable=self.device_var, style="Ok.TLabel").pack(side=tk.RIGHT, padx=(0, 14))
@@ -1069,7 +1164,7 @@ class App(tk.Tk):
 
         self.script = scrolledtext.ScrolledText(
             top, height=16, wrap=tk.WORD,
-            font=("SF Mono", 13) if sys.platform == "darwin" else (("Cascadia Mono", 12) if sys.platform == "win32" else ("DejaVu Sans Mono", 12)),
+            font=_mono_font(self, 11),
             undo=True, maxundo=-1, autoseparators=True
         )
         self.script.pack(fill=tk.BOTH, expand=True)
@@ -1116,7 +1211,7 @@ class App(tk.Tk):
             pass
 
         opts = ttk.Frame(top)
-        opts.pack(fill=tk.X, pady=(10, 4))
+        opts.pack(fill=tk.X, pady=(6, 2))
         ttk.Label(opts, text="Layout").pack(side=tk.LEFT)
         ttk.Combobox(
             opts,
@@ -1136,7 +1231,7 @@ class App(tk.Tk):
         ttk.Label(opts, textvariable=self.runtime_var, style="Muted.TLabel").pack(side=tk.RIGHT)
 
         meta = ttk.Frame(top)
-        meta.pack(fill=tk.X, pady=(2, 4))
+        meta.pack(fill=tk.X, pady=(2, 2))
         ttk.Checkbutton(
             meta,
             text="Auto-upload on BOOT",
@@ -1147,34 +1242,47 @@ class App(tk.Tk):
 
         self._live_label = ttk.Label(top, textvariable=self.live_issues_var, style="Muted.TLabel", wraplength=840)
         self._live_label.pack(anchor=tk.W)
+        # Keep the hint text inside the window when it is resized narrow.
+        top.bind("<Configure>", self._on_top_resize, add="+")
         # Hidden when no issues (no "Live: OK" clutter)
 
-        # Primary action first (Upload), then secondary — HIG: clear hierarchy of actions
-        row = ttk.Frame(top)
-        row.pack(fill=tk.X, pady=(12, 8))
+        # Actions in one bar: Upload first, the rest in plain button order.
+        # Wraps onto extra lines when the window is narrow (see _ButtonFlow).
+        row = _ButtonFlow(top)
+        row.pack(fill=tk.X, pady=(8, 6))
         self.upload_btn = ttk.Button(row, text="Upload", style="Accent.TButton", command=self.upload)
-        self.upload_btn.pack(side=tk.LEFT, padx=(0, 10))
+        row.add(self.upload_btn, padx=(0, 10))
         self.compile_btn = ttk.Button(row, text="Compile", command=self.compile_only)
-        self.compile_btn.pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="Check", command=self.check_script).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="Save .ino", command=self.save_ino).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="Open", command=self.open_script).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="New", command=self.show_templates_menu).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="Snippets", command=self.show_snippets_menu).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="Find", command=self._find_dialog).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="Library", command=self.show_payload_library).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="Export", command=self.show_export_menu).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="Shortcuts", command=self.show_shortcuts).pack(side=tk.LEFT)
+        row.add(self.compile_btn, padx=(0, 6))
+        row.add(ttk.Button(row, text="Check", command=self.check_script), padx=(0, 6))
+        row.add(ttk.Button(row, text="Save .ino", command=self.save_ino), padx=(0, 6))
+        row.add(ttk.Button(row, text="Open", command=self.open_script), padx=(0, 6))
+        row.add(ttk.Button(row, text="New", command=self.show_templates_menu), padx=(0, 6))
+        row.add(ttk.Button(row, text="Snippets", command=self.show_snippets_menu), padx=(0, 6))
+        row.add(ttk.Button(row, text="Find", command=self._find_dialog), padx=(0, 6))
+        row.add(ttk.Button(row, text="Library", command=self.show_payload_library), padx=(0, 6))
+        row.add(ttk.Button(row, text="Export", command=self.show_export_menu), padx=(0, 6))
+        row.add(ttk.Button(row, text="Shortcuts", command=self.show_shortcuts), padx=0)
+        self._action_flow = row
 
         prog = ttk.Frame(top)
         prog.pack(fill=tk.X, pady=(2, 0))
         self.progress = ttk.Progressbar(prog, variable=self.progress_var, maximum=100)
         self.progress.pack(fill=tk.X, expand=True)
 
-        self.log = scrolledtext.ScrolledText(top, height=5, state="disabled", font=("SF Mono", 10) if sys.platform == "darwin" else (("Cascadia Mono", 9) if sys.platform == "win32" else ("DejaVu Sans Mono", 9)))
-        self.log.pack(fill=tk.BOTH, expand=False, pady=(10, 0))
-        # Quiet status bottom-left only (no success dialogs)
-        ttk.Label(top, textvariable=self.status_var, style="Ok.TLabel").pack(anchor=tk.W, pady=(8, 0))
+        self.log = scrolledtext.ScrolledText(top, height=5, state="disabled", font=_mono_font(self, 9))
+        self.log.pack(fill=tk.BOTH, expand=False, pady=(6, 0))
+        # Short status line; the log carries the detail.
+        ttk.Label(top, textvariable=self.status_var, style="TLabel").pack(anchor=tk.W, pady=(4, 0))
+
+    def _on_top_resize(self, event: "tk.Event[tk.Misc]") -> None:
+        """Wrap the issue hint to the current width instead of a fixed 840 px."""
+        wrap = max(int(event.width) - 60, 200)
+        try:
+            if int(self._live_label.cget("wraplength")) != wrap:
+                self._live_label.configure(wraplength=wrap)
+        except Exception:
+            pass
 
     def _apply_theme(self, name: str) -> None:
         t = THEMES.get(name, THEMES["dark"])
@@ -1185,26 +1293,17 @@ class App(tk.Tk):
         panel = t["panel"]
         line = t.get("line", panel)
         ok = t.get("ok", "#30d158")
-        # Apple HIG typography: SF Pro / system fonts, clear hierarchy, readable defaults
-        # Desktop default ~13 pt; avoid thin weights
-        if sys.platform == "darwin":
-            ui = ("SF Pro Text", 13)
-            ui_b = ("SF Pro Text", 13, "bold")
-            title_f = ("SF Pro Display", 22, "bold")
-            mono = ("SF Mono", 12)
-        elif sys.platform == "win32":
-            ui = ("Segoe UI", 11)
-            ui_b = ("Segoe UI", 11, "bold")
-            title_f = ("Segoe UI", 18, "bold")
-            mono = ("Cascadia Mono", 11)
-        else:
-            ui = ("Ubuntu", 12)
-            ui_b = ("Ubuntu", 12, "bold")
-            title_f = ("Ubuntu", 18, "bold")
-            mono = ("DejaVu Sans Mono", 11)
-        mono_b = (mono[0], mono[1], "bold")
+        # The desktop's own UI font for controls; monospace only for code and log.
+        try:
+            base = tkfont.nametofont("TkDefaultFont").actual()
+            ui = (base["family"], int(base["size"]))
+        except Exception:
+            ui = ("Helvetica", 10)
+        ui_b = (ui[0], ui[1], "bold")
+        title_f = (ui[0], ui[1] + 3, "bold")
+        mono = _mono_font(self, max(ui[1], 10))
 
-        # Flat controls — no bevel (craft / simplicity)
+        # One flat element per button so the palette drives it on every platform.
         style.layout(
             "TButton",
             [("Button.padding", {"sticky": "nswe", "children": [("Button.label", {"sticky": "nswe"})]})],
@@ -1226,12 +1325,13 @@ class App(tk.Tk):
         style.configure("TFrame", background=t["bg"])
         style.configure("TLabel", background=t["bg"], foreground=t["fg"], font=ui)
         style.configure("Muted.TLabel", background=t["bg"], foreground=t["muted"], font=ui)
-        style.configure("Ok.TLabel", background=t["bg"], foreground=ok, font=ui_b)
+        style.configure("Ok.TLabel", background=t["bg"], foreground=ok, font=ui)
         style.configure("Title.TLabel", background=t["bg"], foreground=t["fg"], font=title_f)
-        style.configure("Section.TLabel", background=t["bg"], foreground=t["muted"], font=ui_b)
+        style.configure("Section.TLabel", background=t["bg"], foreground=t["fg"], font=ui_b)
         style.configure("TSeparator", background=line)
 
-        def flat_button(stylename: str, bg: str, fg: str) -> None:
+        def flat_button(stylename: str, bg: str, fg: str, accent: bool = False) -> None:
+            hover = t["accent"] if accent else line
             style.configure(
                 stylename,
                 background=bg,
@@ -1243,29 +1343,26 @@ class App(tk.Tk):
                 bordercolor=bg,
                 lightcolor=bg,
                 darkcolor=bg,
-                padding=(16, 9),
-                font=ui_b if stylename.startswith("Accent") else ui,
+                padding=(8, 4),
+                font=ui_b if accent else ui,
             )
-            # Hover: slightly brighter panel / stronger accent (feedback)
-            hover = t["accent"] if stylename.startswith("Accent") else line
             style.map(
                 stylename,
                 background=[("active", hover), ("pressed", t["accent"])],
-                foreground=[("active", on), ("pressed", on)],
+                foreground=[("active", on if accent else t["fg"]), ("pressed", on)],
                 bordercolor=[("active", hover), ("pressed", t["accent"])],
                 lightcolor=[("active", hover), ("pressed", t["accent"])],
                 darkcolor=[("active", hover), ("pressed", t["accent"])],
             )
 
         flat_button("TButton", panel, t["fg"])
-        flat_button("Accent.TButton", t["accent"], on)
-        style.configure("Accent.TButton", padding=(20, 10), borderwidth=0)
+        flat_button("Accent.TButton", t["accent"], on, accent=True)
 
         style.configure(
             "TCheckbutton",
             background=t["bg"],
             foreground=t["fg"],
-            font=mono,
+            font=ui,
             borderwidth=0,
             focuscolor=t["bg"],
         )
@@ -1287,7 +1384,7 @@ class App(tk.Tk):
             darkcolor=panel,
             padding=6,
             insertcolor=t["fg"],
-            font=mono,
+            font=ui,
         )
         style.map(
             "TCombobox",
@@ -1309,7 +1406,7 @@ class App(tk.Tk):
             lightcolor=panel,
             darkcolor=panel,
             padding=4,
-            font=mono,
+            font=ui,
         )
         style.map(
             "TSpinbox",
@@ -1331,7 +1428,7 @@ class App(tk.Tk):
         self.option_add("*TCombobox*Listbox.foreground", t["fg"])
         self.option_add("*TCombobox*Listbox.selectBackground", t["accent"])
         self.option_add("*TCombobox*Listbox.selectForeground", on)
-        self.option_add("*TCombobox*Listbox.font", "Consolas 10")
+        self.option_add("*TCombobox*Listbox.font", f"{mono[0]} {mono[1]}")
         try:
             self.script.configure(
                 bg=t["text_bg"],
@@ -1344,9 +1441,9 @@ class App(tk.Tk):
                 highlightthickness=1,
                 highlightbackground=line,
                 highlightcolor=t["accent"],
-                padx=12,
-                pady=10,
-                font=("Consolas", 11),
+                padx=8,
+                pady=6,
+                font=mono,
             )
             self.log.configure(
                 bg=t["log_bg"],
@@ -1359,9 +1456,9 @@ class App(tk.Tk):
                 highlightthickness=1,
                 highlightbackground=line,
                 highlightcolor=t["accent"],
-                padx=10,
-                pady=8,
-                font=("Consolas", 9),
+                padx=6,
+                pady=4,
+                font=(mono[0], max(mono[1] - 1, 8)),
             )
             self.script.tag_configure("kw", foreground=t.get("kw", t["accent"]))
             self.script.tag_configure("str", foreground=t.get("str", t["muted"]))
@@ -1433,7 +1530,7 @@ class App(tk.Tk):
     def _auto_upload_trigger(self) -> None:
         """Called on rising edge of BOOT detection when AUTO-UPLOAD is on."""
         if self._busy:
-            self._log("BOOT seen but busy — skip auto-upload")
+            self._log("BOOT seen while busy, skipping auto-upload")
             return
         if not self.auto_upload_var.get():
             return
@@ -1444,7 +1541,7 @@ class App(tk.Tk):
         else:
             src = self.script.get("1.0", tk.END).strip()
             if not src or src.startswith("REM Example"):
-                self._set_status("● BOOT — press COMPILE")
+                self._set_status("BOOT detected, press Compile")
                 return
             self._log("BOOT → full upload")
             self._set_status("● BOOT → upload")
@@ -1531,11 +1628,11 @@ class App(tk.Tk):
         ttk.Separator(f).pack(fill=tk.X, pady=10)
         ttk.Label(
             f,
-            text="Install drivers once · BOOT = magnet on USB while plugging · then Upload",
+            text="Install drivers once. For BOOT mode hold a magnet on the USB while plugging in, then press Upload.",
             justify=tk.LEFT,
             style="Muted.TLabel",
         ).pack(anchor=tk.W)
-        ttk.Label(f, text=f"v{APP_VERSION}  ·  {GITHUB_REPO}", style="Muted.TLabel").pack(anchor=tk.W, pady=(12, 0))
+        ttk.Label(f, text=f"v{APP_VERSION}   {GITHUB_REPO}", style="Muted.TLabel").pack(anchor=tk.W, pady=(12, 0))
 
     def _save_portable(self) -> None:
         self.cfg["portable"] = bool(self.portable_var.get())
@@ -1688,7 +1785,7 @@ class App(tk.Tk):
                 self.after(0, lambda: messagebox.showinfo("Setup", "Toolchain installed."))
             else:
                 self._set_status("Setup failed")
-                self.after(0, lambda: messagebox.showerror("Setup", "Toolchain install failed — see log."))
+                self.after(0, lambda: messagebox.showerror("Setup", "Toolchain install failed. See log."))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -2505,7 +2602,7 @@ class App(tk.Tk):
         self._set_status("Flashing… 90%")
         self._log(f"flash exit {rc2}")
         if rc2 != 0 and FLASHER.is_file():
-            self._log("arduino-cli upload failed — trying pyusb flasher…")
+            self._log("arduino-cli upload failed, trying pyusb flasher")
             self._set_progress(92)
             rc2, out2 = run_python_script(FLASHER, [fw_s], timeout=120)
             if out2.strip():
@@ -2538,7 +2635,8 @@ class App(tk.Tk):
             borderwidth=0,
             highlightthickness=1,
             highlightbackground=t.get("line", "#333"),
-            font=("Segoe UI", 10) if sys.platform == "win32" else ("SF Pro Text", 12),
+            font=(tkfont.nametofont("TkDefaultFont").actual("family"),
+                  int(tkfont.nametofont("TkDefaultFont").actual("size"))),
         )
 
         items = load_payload_library()
@@ -2548,7 +2646,7 @@ class App(tk.Tk):
             for it in items:
                 name = it.get("name", "Untitled")
                 desc = (it.get("description") or "").strip()
-                listbox.insert(tk.END, f"{name}  —  {desc}" if desc else name)
+                listbox.insert(tk.END, f"{name}  -  {desc}" if desc else name)
 
         refresh()
 
@@ -2689,15 +2787,15 @@ class App(tk.Tk):
                 fw = self._run_compile()
                 if fw is None:
                     self._set_status("Compile failed")
-                    self.after(0, lambda: messagebox.showerror("Compile", "Compile failed — see log."))
+                    self.after(0, lambda: messagebox.showerror("Compile", "Compile failed. See log."))
                     return
                 self._set_progress(100)
                 if self.auto_upload_var.get():
-                    self._set_status("● COMPILED — waiting for BOOT")
-                    self._log("Compiled — waiting for BOOT")
+                    self._set_status("Compiled, waiting for BOOT")
+                    self._log("Compiled, waiting for BOOT")
                     ok, _ = bootloader_present()
                     if ok:
-                        self._log("BOOT present — flashing")
+                        self._log("BOOT present, flashing")
                         if self._run_flash(fw):
                             self._set_progress(100)
                             self._set_status("● FLASH OK")
@@ -2708,12 +2806,12 @@ class App(tk.Tk):
                                 0,
                                 lambda: messagebox.showerror(
                                     "Upload",
-                                    "Flash failed — chip in BOOT (magnet on USB while plugging)? Drivers OK? See log.",
+                                    "Flash failed. Is the chip in BOOT mode (magnet on USB while plugging in)? Check drivers. See log.",
                                 ),
                             )
                 else:
-                    self._set_status("● COMPILED — press UPLOAD")
-                    self._log("Compiled — press UPLOAD to flash")
+                    self._set_status("Compiled, press Upload")
+                    self._log("Compiled, press Upload to flash")
             finally:
                 self._busy = False
                 self.after(0, lambda: self.upload_btn.configure(state="normal"))
@@ -2726,7 +2824,7 @@ class App(tk.Tk):
         if self._busy:
             return
         if not self._firmware_ready():
-            self._set_status("No firmware — COMPILE first")
+            self._set_status("No firmware, press Compile first")
             return
         fw = Path(self._fw_path)  # type: ignore[arg-type]
         self._busy = True
@@ -2744,7 +2842,7 @@ class App(tk.Tk):
                         0,
                         lambda: messagebox.showerror(
                             "Upload",
-                            "Flash failed — chip in BOOT (magnet on USB while plugging)? Drivers OK? See log.",
+                            "Flash failed. Is the chip in BOOT mode (magnet on USB while plugging in)? Check drivers. See log.",
                         ),
                     )
             finally:
@@ -2777,7 +2875,7 @@ class App(tk.Tk):
                 fw = self._run_compile()
                 if fw is None:
                     self._set_status("Compile failed")
-                    self.after(0, lambda: messagebox.showerror("Upload", "Compile failed — see log."))
+                    self.after(0, lambda: messagebox.showerror("Upload", "Compile failed. See log."))
                     return
                 if self._run_flash(fw):
                     self._set_progress(100)
@@ -2789,7 +2887,7 @@ class App(tk.Tk):
                         0,
                         lambda: messagebox.showerror(
                             "Upload",
-                            "Flash failed — chip in BOOT (magnet on USB while plugging)? Drivers OK? See log.",
+                            "Flash failed. Is the chip in BOOT mode (magnet on USB while plugging in)? Check drivers. See log.",
                         ),
                     )
             finally:

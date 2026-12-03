@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 DuckyCH552 – paste DuckyScript → Upload to CH552
-Layouts, script check, bootloader status, progress, theme, auto-update.
+Layouts, script check, bootloader status, progress, theme, toolchain install.
 """
 
 from __future__ import annotations
@@ -25,11 +25,10 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen, urlretrieve  # noqa: F401
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, scrolledtext, ttk
+from tkinter import filedialog, font as tkfont, messagebox, scrolledtext, ttk
 
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.9.6"
 GITHUB_REPO = "vdztvboven-cpu/DuckyCH552"
-GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ZADIG_URL = "https://zadig.akeo.ie/"
 
 # ---------------------------------------------------------------------------
@@ -95,6 +94,27 @@ def save_config(cfg: dict) -> None:
         CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     except Exception:
         pass
+
+PAYLOAD_LIB = ROOT / "payload_library.json"
+
+
+def load_payload_library() -> list[dict]:
+    if PAYLOAD_LIB.is_file():
+        try:
+            data = json.loads(PAYLOAD_LIB.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+        except Exception:
+            pass
+    return []
+
+
+def save_payload_library(items: list[dict]) -> None:
+    try:
+        PAYLOAD_LIB.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
 
 
 def attach_hid_keyboard_library(sketch: Path) -> bool:
@@ -282,37 +302,6 @@ def bootloader_present() -> tuple[bool, str]:
     return False, msg
 
 
-def check_for_update() -> tuple[bool, str, str]:
-    """
-    Returns (update_available, message, release_url).
-    Doable via public GitHub API (no token).
-    """
-    try:
-        req = Request(GITHUB_API, headers={"User-Agent": f"DuckyCH552/{APP_VERSION}"})
-        with urlopen(req, timeout=8) as r:
-            data = json.loads(r.read().decode("utf-8"))
-        tag = (data.get("tag_name") or "").lstrip("v")
-        url = data.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases"
-        if not tag:
-            return False, "No release tag found", url
-        # Ignore prerelease build-* tags for "latest version"
-        if tag.startswith("build-"):
-            return False, f"Latest is build tag {tag}", url
-        if _version_tuple(tag) > _version_tuple(APP_VERSION):
-            return True, f"Update available: v{tag} (you have v{APP_VERSION})", url
-        return False, f"Up to date (v{APP_VERSION})", url
-    except Exception as e:
-        return False, f"Update check failed: {e}", f"https://github.com/{GITHUB_REPO}/releases"
-
-
-def _version_tuple(s: str) -> tuple:
-    parts = []
-    for p in re.split(r"[^\d]+", s.strip()):
-        if p.isdigit():
-            parts.append(int(p))
-    while len(parts) < 3:
-        parts.append(0)
-    return tuple(parts[:3])
 
 
 # ---------------------------------------------------------------------------
@@ -412,6 +401,49 @@ def _build_pt() -> dict[str, list]:
     return m
 
 
+
+def _build_se() -> dict[str, list]:
+    """Swedish QWERTY."""
+    m = _map_letters()
+    for d in "0123456789":
+        m[d] = [d, 0]
+    for r in [
+        ["å", "[", 0], ["Å", "[", 1], ["ä", "'", 0], ["Ä", "'", 1],
+        ["ö", ";", 0], ["Ö", ";", 1], ["§", "`", 0], ["½", "`", 1],
+        ["€", "5", 2], ["@", "2", 2], ["£", "3", 2], [" ", " ", 0],
+    ]:
+        m[r[0]] = [r[1], r[2]]
+    return m
+
+
+def _build_no() -> dict[str, list]:
+    """Norwegian QWERTY."""
+    m = _map_letters()
+    for d in "0123456789":
+        m[d] = [d, 0]
+    for r in [
+        ["å", "[", 0], ["Å", "[", 1], ["ø", ";", 0], ["Ø", ";", 1],
+        ["æ", "'", 0], ["Æ", "'", 1], ["@", "2", 2], ["£", "3", 2],
+        ["€", "5", 2], [" ", " ", 0],
+    ]:
+        m[r[0]] = [r[1], r[2]]
+    return m
+
+
+def _build_br() -> dict[str, list]:
+    """Brazilian ABNT2 (common chars)."""
+    m = _map_letters()
+    for d in "0123456789":
+        m[d] = [d, 0]
+    for r in [
+        ["ç", ";", 0], ["Ç", ";", 1], ["~", "'", 0], ["^", "'", 1],
+        ["á", "a", 2], ["é", "e", 2], ["í", "i", 2], ["ó", "o", 2], ["ú", "u", 2],
+        ["ã", "a", 1], ["õ", "o", 1],  # approx
+        ["@", "2", 2], ["£", "3", 2], ["§", "=", 2], [" ", " ", 0],
+    ]:
+        m[r[0]] = [r[1], r[2]]
+    return m
+
 LAYOUT_TABLES: dict[str, dict[str, list] | None] = {
     "us": None,
     "az": _build_azerty(),
@@ -420,6 +452,9 @@ LAYOUT_TABLES: dict[str, dict[str, list] | None] = {
     "es": _build_es(),
     "it": _build_it(),
     "pt": _build_pt(),
+    "se": _build_se(),
+    "no": _build_no(),
+    "br": _build_br(),
 }
 
 LAYOUT_NAMES = {
@@ -430,6 +465,9 @@ LAYOUT_NAMES = {
     "es": "Spanish QWERTY",
     "it": "Italian QWERTY",
     "pt": "Portuguese QWERTY",
+    "se": "Swedish QWERTY",
+    "no": "Norwegian QWERTY",
+    "br": "Brazilian ABNT2",
 }
 
 MODS = {
@@ -795,47 +833,47 @@ ENTER"""
 # ---------------------------------------------------------------------------
 
 THEMES = {
-    # Apple HIG dark (default) — systemBackground / secondarySystemBackground / label hierarchy
+    # Flat, low-saturation palettes. The script text is the thing to look at,
+    # so nothing here is brighter than it needs to be.
     "dark": {
-        "bg": "#1c1c1e",          # systemBackground
-        "fg": "#ffffff",          # label
-        "panel": "#2c2c2e",       # secondarySystemBackground
-        "muted": "#8e8e93",       # secondaryLabel
-        "accent": "#0a84ff",      # systemBlue (dark)
+        "bg": "#232323",
+        "fg": "#e6e6e6",
+        "panel": "#313131",
+        "muted": "#9a9a9a",
+        "accent": "#3f6d9e",
         "on_accent": "#ffffff",
-        "line": "#38383a",        # separator
-        "ok": "#30d158",          # systemGreen
-        "text_bg": "#000000",
-        "text_fg": "#f5f5f7",
-        "log_bg": "#1c1c1e",
-        "log_fg": "#8e8e93",
-        "kw": "#64d2ff",          # systemCyan
-        "str": "#ff9f0a",         # systemOrange
-        "cmt": "#636366",
-        "num": "#bf5af2",         # systemPurple
-        "err": "#ff453a",         # systemRed
+        "line": "#3d3d3d",
+        "ok": "#7ba05b",
+        "text_bg": "#1b1b1b",
+        "text_fg": "#e6e6e6",
+        "log_bg": "#1b1b1b",
+        "log_fg": "#a6a6a6",
+        "kw": "#8aa9c9",
+        "str": "#b9a06a",
+        "cmt": "#7d7d7d",
+        "num": "#ab8fae",
+        "err": "#c4715f",
     },
-    # Apple HIG light
     "light": {
-        "bg": "#f2f2f7",          # systemGroupedBackground
-        "fg": "#000000",
-        "panel": "#ffffff",
-        "muted": "#6c6c70",
-        "accent": "#007aff",      # systemBlue
+        "bg": "#ececec",
+        "fg": "#1a1a1a",
+        "panel": "#fafafa",
+        "muted": "#5c5c5c",
+        "accent": "#2f5f9e",
         "on_accent": "#ffffff",
-        "line": "#c6c6c8",
-        "ok": "#34c759",
+        "line": "#b7b7b7",
+        "ok": "#3d7a3d",
         "text_bg": "#ffffff",
-        "text_fg": "#000000",
-        "log_bg": "#ffffff",
-        "log_fg": "#6c6c70",
-        "kw": "#007aff",
-        "str": "#c93400",
-        "cmt": "#8e8e93",
-        "num": "#af52de",
-        "err": "#ff3b30",
+        "text_fg": "#1a1a1a",
+        "log_bg": "#f5f5f5",
+        "log_fg": "#4a4a4a",
+        "kw": "#2f5f9e",
+        "str": "#8a5a00",
+        "cmt": "#767676",
+        "num": "#74407f",
+        "err": "#a83b2e",
     },
-    # Optional red/black accent (previous cyber, kept for preference)
+    # Dark background, red accent.
     "cyber": {
         "bg": "#0a0a0a", "fg": "#ff3b30", "panel": "#141414", "muted": "#a33a3a",
         "accent": "#ff3b30", "on_accent": "#ffffff", "line": "#2a1212",
@@ -960,9 +998,9 @@ ENTER
 }
 
 TIPS = [
-    (r"^STRING\s+$", "Empty STRING does nothing — add text after STRING."),
+    (r"^STRING\s+$", "Empty STRING does nothing, add text after STRING."),
     (r"^DELAY\s+0\s*$", "DELAY 0 is a no-op."),
-    (r"^DELAY\s+(\d{5,})", "Very large DELAY — target may look frozen."),
+    (r"^DELAY\s+(\d{5,})", "Very large DELAY, the target may look frozen."),
     (r"^REPEAT\b", "REPEAT needs a prior key/STRING/DELAY action."),
     (r"^STRING\s+.*[\"']", "Quotes in STRING are typed as characters."),
     (r"GUI\s+r", "GUI r opens Run dialog on Windows."),
@@ -973,6 +1011,101 @@ TIPS = [
 # ---------------------------------------------------------------------------
 # GUI
 # ---------------------------------------------------------------------------
+
+def _mono_font(root: tk.Misc, size: int) -> tuple[str, int]:
+    """Plain monospace face from what is actually installed, not a brand name."""
+    try:
+        families = set(tkfont.families(root))
+    except Exception:
+        families = set()
+    for name in ("Consolas", "DejaVu Sans Mono", "Liberation Mono", "Menlo", "Courier New", "Courier"):
+        if name in families:
+            return (name, size)
+    return ("Courier", size)
+
+
+class _ButtonFlow(ttk.Frame):
+    """Left-aligned button bar that wraps instead of clipping.
+
+    A plain frame packs its buttons side by side; once the window is narrower
+    than the row, Tk clips the trailing buttons and they vanish. This frame
+    measures its children and reflows them onto extra lines as space shrinks,
+    so every action stays reachable at any window size.
+    """
+
+    def __init__(self, master: tk.Misc, line_gap: int = 6, **kwargs) -> None:
+        super().__init__(master, **kwargs)
+        self._items: list[tuple[tk.Widget, int, int]] = []  # widget, left pad, right pad
+        self._line_gap = line_gap
+        self._width = -1
+        self._reflow_job: str | None = None
+        self.pack_propagate(False)
+        self.bind("<Configure>", self._on_configure)
+
+    def add(self, widget: tk.Widget, padx: int | tuple[int, int] = 6) -> tk.Widget:
+        if isinstance(padx, tuple):
+            left, right = padx
+        else:
+            left = right = padx
+        self._items.append((widget, int(left), int(right)))
+        self._schedule()
+        return widget
+
+    def _on_configure(self, event: "tk.Event[tk.Misc]") -> None:
+        # Height-only changes (our own resize) must not trigger another reflow.
+        if abs(event.width - self._width) < 2:
+            return
+        self._width = event.width
+        self._schedule()
+
+    def _schedule(self) -> None:
+        if self._reflow_job is not None:
+            try:
+                self.after_cancel(self._reflow_job)
+            except Exception:
+                pass
+        self._reflow_job = self.after_idle(self._reflow)
+
+    def _reflow(self) -> None:
+        self._reflow_job = None
+        if not self._items:
+            return
+        width = self._width
+        if width <= 1:
+            # Not mapped yet — assume a comfortable width, <Configure> corrects it.
+            width = max(self.master.winfo_width() - 56, 0) or 1200
+
+        rows: list[list[tuple[tk.Widget, int]]] = []
+        row: list[tuple[tk.Widget, int]] = []
+        x = 0
+        for widget, left, right in self._items:
+            w = max(widget.winfo_reqwidth(), 1)
+            if row and x + left + w > width:
+                rows.append(row)
+                row, x = [], 0
+            row.append((widget, x + left))
+            x += left + w + right
+        if row:
+            rows.append(row)
+
+        y = 0
+        for line in rows:
+            h = max(widget.winfo_reqheight() for widget, _ in line)
+            for widget, wx in line:
+                widget.place(x=wx, y=y)
+            y += h + self._line_gap
+        height = max(y - self._line_gap, 0) if rows else 0
+        try:
+            current = int(self.cget("height"))
+        except (ValueError, TypeError, tk.TclError):
+            current = -1  # unset option reported as '' — treat as changed
+        if current != height:
+            self.configure(height=height)
+
+    def refresh(self) -> None:
+        """Re-measure (e.g. after a label text change)."""
+        self._schedule()
+
 
 class App(tk.Tk):
     def __init__(self) -> None:
@@ -991,7 +1124,7 @@ class App(tk.Tk):
         self.status_var = tk.StringVar(value="Ready")
         self.device_var = tk.StringVar(value="No device")
         self.progress_var = tk.DoubleVar(value=0)
-        self.runtime_var = tk.StringVar(value="Runtime: —")
+        self.runtime_var = tk.StringVar(value="Runtime: -")
         self.tip_var = tk.StringVar(value="")
         self.live_issues_var = tk.StringVar(value="")
         self._ac_win = None
@@ -1007,9 +1140,7 @@ class App(tk.Tk):
         self._build()
         self._apply_theme(self.theme_var.get())
         self.after(200, self._first_launch_check)
-        self.after(600, self._maybe_tour)
         self.after(400, self._poll_device)
-        self.after(1500, self._maybe_check_update)
 
     def _build(self) -> None:
         self._style = ttk.Style(self)
@@ -1018,14 +1149,14 @@ class App(tk.Tk):
         except tk.TclError:
             pass
 
-        # Generous outer padding — HIG: breathing room, never cramped
-        top = ttk.Frame(self, padding=(28, 22))
+        # Tight outer padding: the script area should get the space.
+        top = ttk.Frame(self, padding=(12, 10))
         top.pack(fill=tk.BOTH, expand=True)
         self._main = top
 
-        # Header — clear hierarchy, calm secondary labels
+        # Header: name, version, device state, settings
         hdr = ttk.Frame(top)
-        hdr.pack(fill=tk.X, pady=(0, 12))
+        hdr.pack(fill=tk.X, pady=(0, 6))
         ttk.Label(hdr, text="DuckyCH552", style="Title.TLabel").pack(side=tk.LEFT)
         ttk.Label(hdr, text=f"v{APP_VERSION}", style="Muted.TLabel").pack(side=tk.LEFT, padx=(12, 0))
         ttk.Label(hdr, textvariable=self.device_var, style="Ok.TLabel").pack(side=tk.RIGHT, padx=(0, 14))
@@ -1033,7 +1164,7 @@ class App(tk.Tk):
 
         self.script = scrolledtext.ScrolledText(
             top, height=16, wrap=tk.WORD,
-            font=("SF Mono", 13) if sys.platform == "darwin" else (("Cascadia Mono", 12) if sys.platform == "win32" else ("DejaVu Sans Mono", 12)),
+            font=_mono_font(self, 11),
             undo=True, maxundo=-1, autoseparators=True
         )
         self.script.pack(fill=tk.BOTH, expand=True)
@@ -1058,6 +1189,14 @@ class App(tk.Tk):
         self.script.bind("<Control-H>", self._replace_dialog)
         self.script.bind("<Control-g>", self._goto_line_dialog)
         self.script.bind("<Control-G>", self._goto_line_dialog)
+        # Drag & drop .txt / .ds files
+        try:
+            self.script.drop_target_register("DND_Files")
+            self.script.dnd_bind("<<Drop>>", self._on_drop_files)
+        except Exception:
+            # tkinterdnd2 not required; fallback via bind_all for Windows shell drop is limited
+            self.script.bind("<Button-1>", lambda e: self.script.focus_set())
+
         self.bind_all("<Control-f>", self._find_dialog)
         self.bind_all("<Control-F>", self._find_dialog)
         self.bind_all("<Control-h>", self._replace_dialog)
@@ -1072,7 +1211,7 @@ class App(tk.Tk):
             pass
 
         opts = ttk.Frame(top)
-        opts.pack(fill=tk.X, pady=(10, 4))
+        opts.pack(fill=tk.X, pady=(6, 2))
         ttk.Label(opts, text="Layout").pack(side=tk.LEFT)
         ttk.Combobox(
             opts,
@@ -1092,7 +1231,7 @@ class App(tk.Tk):
         ttk.Label(opts, textvariable=self.runtime_var, style="Muted.TLabel").pack(side=tk.RIGHT)
 
         meta = ttk.Frame(top)
-        meta.pack(fill=tk.X, pady=(2, 4))
+        meta.pack(fill=tk.X, pady=(2, 2))
         ttk.Checkbutton(
             meta,
             text="Auto-upload on BOOT",
@@ -1103,32 +1242,47 @@ class App(tk.Tk):
 
         self._live_label = ttk.Label(top, textvariable=self.live_issues_var, style="Muted.TLabel", wraplength=840)
         self._live_label.pack(anchor=tk.W)
+        # Keep the hint text inside the window when it is resized narrow.
+        top.bind("<Configure>", self._on_top_resize, add="+")
         # Hidden when no issues (no "Live: OK" clutter)
 
-        # Primary action first (Upload), then secondary — HIG: clear hierarchy of actions
-        row = ttk.Frame(top)
-        row.pack(fill=tk.X, pady=(12, 8))
+        # Actions in one bar: Upload first, the rest in plain button order.
+        # Wraps onto extra lines when the window is narrow (see _ButtonFlow).
+        row = _ButtonFlow(top)
+        row.pack(fill=tk.X, pady=(8, 6))
         self.upload_btn = ttk.Button(row, text="Upload", style="Accent.TButton", command=self.upload)
-        self.upload_btn.pack(side=tk.LEFT, padx=(0, 10))
+        row.add(self.upload_btn, padx=(0, 10))
         self.compile_btn = ttk.Button(row, text="Compile", command=self.compile_only)
-        self.compile_btn.pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="Check", command=self.check_script).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="Save .ino", command=self.save_ino).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="Open", command=self.open_script).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="New", command=self.show_templates_menu).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="Snippets", command=self.show_snippets_menu).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="Find", command=self._find_dialog).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row, text="Export", command=self.show_export_menu).pack(side=tk.LEFT)
+        row.add(self.compile_btn, padx=(0, 6))
+        row.add(ttk.Button(row, text="Check", command=self.check_script), padx=(0, 6))
+        row.add(ttk.Button(row, text="Save .ino", command=self.save_ino), padx=(0, 6))
+        row.add(ttk.Button(row, text="Open", command=self.open_script), padx=(0, 6))
+        row.add(ttk.Button(row, text="New", command=self.show_templates_menu), padx=(0, 6))
+        row.add(ttk.Button(row, text="Snippets", command=self.show_snippets_menu), padx=(0, 6))
+        row.add(ttk.Button(row, text="Find", command=self._find_dialog), padx=(0, 6))
+        row.add(ttk.Button(row, text="Library", command=self.show_payload_library), padx=(0, 6))
+        row.add(ttk.Button(row, text="Export", command=self.show_export_menu), padx=(0, 6))
+        row.add(ttk.Button(row, text="Shortcuts", command=self.show_shortcuts), padx=0)
+        self._action_flow = row
 
         prog = ttk.Frame(top)
         prog.pack(fill=tk.X, pady=(2, 0))
         self.progress = ttk.Progressbar(prog, variable=self.progress_var, maximum=100)
         self.progress.pack(fill=tk.X, expand=True)
 
-        self.log = scrolledtext.ScrolledText(top, height=5, state="disabled", font=("SF Mono", 10) if sys.platform == "darwin" else (("Cascadia Mono", 9) if sys.platform == "win32" else ("DejaVu Sans Mono", 9)))
-        self.log.pack(fill=tk.BOTH, expand=False, pady=(10, 0))
-        # Quiet status bottom-left only (no success dialogs)
-        ttk.Label(top, textvariable=self.status_var, style="Ok.TLabel").pack(anchor=tk.W, pady=(8, 0))
+        self.log = scrolledtext.ScrolledText(top, height=5, state="disabled", font=_mono_font(self, 9))
+        self.log.pack(fill=tk.BOTH, expand=False, pady=(6, 0))
+        # Short status line; the log carries the detail.
+        ttk.Label(top, textvariable=self.status_var, style="TLabel").pack(anchor=tk.W, pady=(4, 0))
+
+    def _on_top_resize(self, event: "tk.Event[tk.Misc]") -> None:
+        """Wrap the issue hint to the current width instead of a fixed 840 px."""
+        wrap = max(int(event.width) - 60, 200)
+        try:
+            if int(self._live_label.cget("wraplength")) != wrap:
+                self._live_label.configure(wraplength=wrap)
+        except Exception:
+            pass
 
     def _apply_theme(self, name: str) -> None:
         t = THEMES.get(name, THEMES["dark"])
@@ -1139,26 +1293,17 @@ class App(tk.Tk):
         panel = t["panel"]
         line = t.get("line", panel)
         ok = t.get("ok", "#30d158")
-        # Apple HIG typography: SF Pro / system fonts, clear hierarchy, readable defaults
-        # Desktop default ~13 pt; avoid thin weights
-        if sys.platform == "darwin":
-            ui = ("SF Pro Text", 13)
-            ui_b = ("SF Pro Text", 13, "bold")
-            title_f = ("SF Pro Display", 22, "bold")
-            mono = ("SF Mono", 12)
-        elif sys.platform == "win32":
-            ui = ("Segoe UI", 11)
-            ui_b = ("Segoe UI", 11, "bold")
-            title_f = ("Segoe UI", 18, "bold")
-            mono = ("Cascadia Mono", 11)
-        else:
-            ui = ("Ubuntu", 12)
-            ui_b = ("Ubuntu", 12, "bold")
-            title_f = ("Ubuntu", 18, "bold")
-            mono = ("DejaVu Sans Mono", 11)
-        mono_b = (mono[0], mono[1], "bold")
+        # The desktop's own UI font for controls; monospace only for code and log.
+        try:
+            base = tkfont.nametofont("TkDefaultFont").actual()
+            ui = (base["family"], int(base["size"]))
+        except Exception:
+            ui = ("Helvetica", 10)
+        ui_b = (ui[0], ui[1], "bold")
+        title_f = (ui[0], ui[1] + 3, "bold")
+        mono = _mono_font(self, max(ui[1], 10))
 
-        # Flat controls — no bevel (craft / simplicity)
+        # One flat element per button so the palette drives it on every platform.
         style.layout(
             "TButton",
             [("Button.padding", {"sticky": "nswe", "children": [("Button.label", {"sticky": "nswe"})]})],
@@ -1180,12 +1325,13 @@ class App(tk.Tk):
         style.configure("TFrame", background=t["bg"])
         style.configure("TLabel", background=t["bg"], foreground=t["fg"], font=ui)
         style.configure("Muted.TLabel", background=t["bg"], foreground=t["muted"], font=ui)
-        style.configure("Ok.TLabel", background=t["bg"], foreground=ok, font=ui_b)
+        style.configure("Ok.TLabel", background=t["bg"], foreground=ok, font=ui)
         style.configure("Title.TLabel", background=t["bg"], foreground=t["fg"], font=title_f)
-        style.configure("Section.TLabel", background=t["bg"], foreground=t["muted"], font=ui_b)
+        style.configure("Section.TLabel", background=t["bg"], foreground=t["fg"], font=ui_b)
         style.configure("TSeparator", background=line)
 
-        def flat_button(stylename: str, bg: str, fg: str) -> None:
+        def flat_button(stylename: str, bg: str, fg: str, accent: bool = False) -> None:
+            hover = t["accent"] if accent else line
             style.configure(
                 stylename,
                 background=bg,
@@ -1197,29 +1343,26 @@ class App(tk.Tk):
                 bordercolor=bg,
                 lightcolor=bg,
                 darkcolor=bg,
-                padding=(16, 9),
-                font=ui_b if stylename.startswith("Accent") else ui,
+                padding=(8, 4),
+                font=ui_b if accent else ui,
             )
-            # Hover: slightly brighter panel / stronger accent (feedback)
-            hover = t["accent"] if stylename.startswith("Accent") else line
             style.map(
                 stylename,
                 background=[("active", hover), ("pressed", t["accent"])],
-                foreground=[("active", on), ("pressed", on)],
+                foreground=[("active", on if accent else t["fg"]), ("pressed", on)],
                 bordercolor=[("active", hover), ("pressed", t["accent"])],
                 lightcolor=[("active", hover), ("pressed", t["accent"])],
                 darkcolor=[("active", hover), ("pressed", t["accent"])],
             )
 
         flat_button("TButton", panel, t["fg"])
-        flat_button("Accent.TButton", t["accent"], on)
-        style.configure("Accent.TButton", padding=(20, 10), borderwidth=0)
+        flat_button("Accent.TButton", t["accent"], on, accent=True)
 
         style.configure(
             "TCheckbutton",
             background=t["bg"],
             foreground=t["fg"],
-            font=mono,
+            font=ui,
             borderwidth=0,
             focuscolor=t["bg"],
         )
@@ -1241,7 +1384,7 @@ class App(tk.Tk):
             darkcolor=panel,
             padding=6,
             insertcolor=t["fg"],
-            font=mono,
+            font=ui,
         )
         style.map(
             "TCombobox",
@@ -1263,7 +1406,7 @@ class App(tk.Tk):
             lightcolor=panel,
             darkcolor=panel,
             padding=4,
-            font=mono,
+            font=ui,
         )
         style.map(
             "TSpinbox",
@@ -1285,7 +1428,7 @@ class App(tk.Tk):
         self.option_add("*TCombobox*Listbox.foreground", t["fg"])
         self.option_add("*TCombobox*Listbox.selectBackground", t["accent"])
         self.option_add("*TCombobox*Listbox.selectForeground", on)
-        self.option_add("*TCombobox*Listbox.font", "Consolas 10")
+        self.option_add("*TCombobox*Listbox.font", f"{mono[0]} {mono[1]}")
         try:
             self.script.configure(
                 bg=t["text_bg"],
@@ -1298,9 +1441,9 @@ class App(tk.Tk):
                 highlightthickness=1,
                 highlightbackground=line,
                 highlightcolor=t["accent"],
-                padx=12,
-                pady=10,
-                font=("Consolas", 11),
+                padx=8,
+                pady=6,
+                font=mono,
             )
             self.log.configure(
                 bg=t["log_bg"],
@@ -1313,9 +1456,9 @@ class App(tk.Tk):
                 highlightthickness=1,
                 highlightbackground=line,
                 highlightcolor=t["accent"],
-                padx=10,
-                pady=8,
-                font=("Consolas", 9),
+                padx=6,
+                pady=4,
+                font=(mono[0], max(mono[1] - 1, 8)),
             )
             self.script.tag_configure("kw", foreground=t.get("kw", t["accent"]))
             self.script.tag_configure("str", foreground=t.get("str", t["muted"]))
@@ -1387,7 +1530,7 @@ class App(tk.Tk):
     def _auto_upload_trigger(self) -> None:
         """Called on rising edge of BOOT detection when AUTO-UPLOAD is on."""
         if self._busy:
-            self._log("BOOT seen but busy — skip auto-upload")
+            self._log("BOOT seen while busy, skipping auto-upload")
             return
         if not self.auto_upload_var.get():
             return
@@ -1398,7 +1541,7 @@ class App(tk.Tk):
         else:
             src = self.script.get("1.0", tk.END).strip()
             if not src or src.startswith("REM Example"):
-                self._set_status("● BOOT — press COMPILE")
+                self._set_status("BOOT detected, press Compile")
                 return
             self._log("BOOT → full upload")
             self._set_status("● BOOT → upload")
@@ -1416,24 +1559,6 @@ class App(tk.Tk):
         return self._fw_script_hash == self._script_hash()
 
 
-    def _maybe_check_update(self) -> None:
-        if self.cfg.get("skip_update_check"):
-            return
-
-        def work() -> None:
-            available, msg, url = check_for_update()
-            self._log(msg)
-            if available:
-                self.after(
-                    0,
-                    lambda: self._offer_update(msg, url),
-                )
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _offer_update(self, msg: str, url: str) -> None:
-        if messagebox.askyesno("Update available", f"{msg}\n\nOpen releases page?"):
-            webbrowser.open(url)
 
     def _first_launch_check(self) -> None:
         if self.cfg.get("setup_done") and toolchain_ready():
@@ -1443,7 +1568,8 @@ class App(tk.Tk):
                 "First launch setup",
                 "Compiler tools are not installed yet.\n\n"
                 "Install arduino-cli + CH55xDuino (SDCC) now?\n"
-                "(Needs internet, one-time, ~50–100 MB)",
+                "(Needs internet, one-time, ~50–100 MB)\n\n"
+                "Afterwards use Settings → Install drivers for the USB driver.",
             ):
                 self.install_toolchain(then_mark=True)
             else:
@@ -1466,11 +1592,8 @@ class App(tk.Tk):
         ttk.Button(
             f, text="Install compiler (arduino-cli + ch55xduino)", command=self.install_toolchain
         ).pack(fill=tk.X, pady=3)
-        ttk.Button(f, text="Open Zadig (Windows USB drivers)", command=lambda: webbrowser.open(ZADIG_URL)).pack(
-            fill=tk.X, pady=3
-        )
+        ttk.Button(f, text="Install drivers", command=self.install_drivers).pack(fill=tk.X, pady=3)
         ttk.Button(f, text="Detect CH552 in BOOT", command=self.detect).pack(fill=tk.X, pady=3)
-        ttk.Button(f, text="Check for updates", command=self.manual_update_check).pack(fill=tk.X, pady=3)
 
         ttk.Separator(f).pack(fill=tk.X, pady=10)
         ttk.Label(f, text="Portable", style="Section.TLabel").pack(anchor=tk.W)
@@ -1505,11 +1628,11 @@ class App(tk.Tk):
         ttk.Separator(f).pack(fill=tk.X, pady=10)
         ttk.Label(
             f,
-            text="BOOT mode → Zadig → libusb  |  Upload uses arduino-cli",
+            text="Install drivers once. For BOOT mode hold a magnet on the USB while plugging in, then press Upload.",
             justify=tk.LEFT,
             style="Muted.TLabel",
         ).pack(anchor=tk.W)
-        ttk.Label(f, text=f"v{APP_VERSION}  ·  {GITHUB_REPO}", style="Muted.TLabel").pack(anchor=tk.W, pady=(12, 0))
+        ttk.Label(f, text=f"v{APP_VERSION}   {GITHUB_REPO}", style="Muted.TLabel").pack(anchor=tk.W, pady=(12, 0))
 
     def _save_portable(self) -> None:
         self.cfg["portable"] = bool(self.portable_var.get())
@@ -1525,16 +1648,125 @@ class App(tk.Tk):
             pass
         self._log(f"Portable mode {'ON' if self.portable_var.get() else 'OFF'} → {ROOT}")
 
-    def manual_update_check(self) -> None:
+
+
+    def install_drivers(self) -> None:
+        """Install USB drivers for CH552 bootloader (Windows: Zadig, Linux: udev)."""
         def work() -> None:
-            available, msg, url = check_for_update()
-            self._log(msg)
-            if available:
-                self.after(0, lambda: self._offer_update(msg, url))
-            else:
-                self.after(0, lambda: messagebox.showinfo("Updates", msg))
+            try:
+                if sys.platform == "win32":
+                    self._install_drivers_windows()
+                elif sys.platform.startswith("linux"):
+                    self._install_drivers_linux()
+                else:
+                    self.after(0, lambda: messagebox.showinfo(
+                        "Drivers",
+                        "On macOS install libusb with:\n  brew install libusb\nthen restart the app.",
+                    ))
+            except Exception as e:
+                self._log(f"Driver install error: {e}")
+                self.after(0, lambda: messagebox.showerror("Drivers", f"Driver install failed:\n{e}"))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _install_drivers_windows(self) -> None:
+        """Download Zadig if needed and launch it elevated."""
+        drivers_dir = TOOLS / "drivers"
+        drivers_dir.mkdir(parents=True, exist_ok=True)
+        zadig = drivers_dir / "zadig.exe"
+
+        if not zadig.is_file():
+            self._set_status("Downloading Zadig…")
+            self._log("Downloading Zadig…")
+            try:
+                # Official Zadig release (stable)
+                url = "https://github.com/pbatard/libwdi/releases/download/v1.5.1/zadig-2.9.exe"
+                req = Request(url, headers={"User-Agent": f"DuckyCH552/{APP_VERSION}"})
+                with urlopen(req, timeout=60) as r:
+                    data = r.read()
+                zadig.write_bytes(data)
+                self._log(f"Saved {zadig} ({len(data)} bytes)")
+            except Exception as e:
+                self._log(f"Download failed: {e}")
+                self.after(0, lambda: messagebox.showerror(
+                    "Drivers",
+                    "Could not download Zadig.\n\n"
+                    "Download it manually from:\nhttps://zadig.akeo.ie/\n\n"
+                    "Then: Options → List All Devices → select the BOOT device\n"
+                    "(VID 4348 or 1A86, PID 55E0) → install WinUSB or libusb-win32.",
+                ))
+                self._set_status("Driver download failed")
+                return
+
+        self._set_status("Launching Zadig…")
+        self._log("Launching Zadig (run as Administrator if prompted)")
+
+        # Launch elevated when possible
+        try:
+            import ctypes
+            # ShellExecute "runas" = elevate
+            rc = ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", str(zadig), None, str(drivers_dir), 1
+            )
+            if rc <= 32:
+                # Fallback: normal start
+                subprocess.Popen([str(zadig)], cwd=str(drivers_dir))
+        except Exception:
+            subprocess.Popen([str(zadig)], cwd=str(drivers_dir))
+
+        self.after(0, lambda: messagebox.showinfo(
+            "Install drivers",
+            "Zadig is opening.\n\n"
+            "1. Put the CH552 in BOOT mode (hold BOOT while plugging USB).\n"
+            "2. In Zadig: Options → List All Devices.\n"
+            "3. Select the device with VID 4348 or 1A86 and PID 55E0.\n"
+            "4. Choose WinUSB (or libusb-win32) and click Install / Replace Driver.\n\n"
+            "When done, close Zadig and press Upload.",
+        ))
+        self._set_status("Install driver in Zadig, then Upload")
+
+    def _install_drivers_linux(self) -> None:
+        """Install udev rules for CH552 bootloader access."""
+        rules = (
+            'SUBSYSTEM=="usb", ATTR{idVendor}=="4348", ATTR{idProduct}=="55e0", MODE="0666"\n'
+            'SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="55e0", MODE="0666"\n'
+        )
+        rule_path = Path("/etc/udev/rules.d/99-ch552-ducky.rules")
+        script = TOOLS / "drivers" / "install_udev.sh"
+        self._set_status("Installing udev rules…")
+        self._log("Installing udev rules for CH552…")
+
+        # Prefer the existing script; otherwise write rules via pkexec
+        try:
+            if script.is_file():
+                rc = subprocess.call(["pkexec", "bash", str(script)], timeout=60)
+            else:
+                # Write temp file then copy with pkexec
+                tmp = Path(tempfile.gettempdir()) / "99-ch552-ducky.rules"
+                tmp.write_text(rules, encoding="utf-8")
+                rc = subprocess.call(
+                    ["pkexec", "bash", "-c",
+                     f"cp '{tmp}' '{rule_path}' && udevadm control --reload-rules && udevadm trigger"],
+                    timeout=60,
+                )
+            if rc == 0:
+                self._set_status("Drivers (udev) installed")
+                self.after(0, lambda: messagebox.showinfo(
+                    "Drivers",
+                    "udev rules installed.\nUnplug and replug the CH552 in BOOT mode.",
+                ))
+            else:
+                self._set_status("udev install cancelled/failed")
+                self.after(0, lambda: messagebox.showwarning(
+                    "Drivers",
+                    "Could not install udev rules (cancelled or no permission).\n\n"
+                    "Run manually:\n"
+                    "  sudo bash tools/drivers/install_udev.sh",
+                ))
+        except Exception as e:
+            self._log(str(e))
+            self.after(0, lambda: messagebox.showerror("Drivers", str(e)))
+
 
     def install_toolchain(self, then_mark: bool = False) -> None:
         def work() -> None:
@@ -1553,7 +1785,7 @@ class App(tk.Tk):
                 self.after(0, lambda: messagebox.showinfo("Setup", "Toolchain installed."))
             else:
                 self._set_status("Setup failed")
-                self.after(0, lambda: messagebox.showerror("Setup", "Toolchain install failed — see log."))
+                self.after(0, lambda: messagebox.showerror("Setup", "Toolchain install failed. See log."))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1586,30 +1818,6 @@ class App(tk.Tk):
             )
 
 
-    def _maybe_tour(self) -> None:
-        if self.cfg.get("tour_done"):
-            return
-        if messagebox.askyesno(
-            "Product tour",
-            "Welcome to DuckyCH552!\n\nTake a 30-second tour of the editor features?",
-        ):
-            self._run_tour()
-        self.cfg["tour_done"] = True
-        save_config(self.cfg)
-
-    def _run_tour(self) -> None:
-        steps = [
-            ("Script editor", "Paste or write DuckyScript here. Keywords are highlighted; Tab autocompletes."),
-            ("Check & live issues", "Issues update as you type. Use Check script for a full report."),
-            ("Snippets", "Insert common patterns (GUI r, notepad, …) from the Snippets menu."),
-            ("Upload", "Put CH552 in BOOT mode (status turns ready), then Upload — or enable Auto-upload."),
-            ("Export", "Full package / firmware only / source zip / script. Use the EXPORT menu."),
-            ("Find / Replace", "Ctrl+F find, Ctrl+H replace, Ctrl+G go to line."),
-            ("Templates", "NEW menu: PowerShell, CMD, Notepad, WiFi skeleton, and more."),
-            ("Settings", "Themes, portable mode, toolchain install, update check."),
-        ]
-        for title, body in steps:
-            messagebox.showinfo(f"Tour — {title}", body)
 
     def _on_modified(self, event=None) -> None:
         try:
@@ -2379,7 +2587,7 @@ class App(tk.Tk):
 
     def _run_flash(self, fw_path: Path) -> bool:
         """Flash given firmware. Call from worker thread. Returns success."""
-        self._set_status("Flash…")
+        self._set_status("Flashing… 80%")
         self._set_progress(80)
         self._log(f"Flashing {fw_path}")
         self._log("Device must be in BOOT mode (hold boot, plug USB / reset).")
@@ -2390,14 +2598,172 @@ class App(tk.Tk):
             rc2, out2 = 1, "flash_firmware.py missing"
         if out2.strip():
             self._log(out2.strip())
+        self._set_progress(90)
+        self._set_status("Flashing… 90%")
         self._log(f"flash exit {rc2}")
         if rc2 != 0 and FLASHER.is_file():
-            self._log("arduino-cli upload failed — trying pyusb flasher…")
+            self._log("arduino-cli upload failed, trying pyusb flasher")
+            self._set_progress(92)
             rc2, out2 = run_python_script(FLASHER, [fw_s], timeout=120)
             if out2.strip():
                 self._log(out2.strip())
             self._log(f"pyusb flash exit {rc2}")
+        self._set_progress(100 if rc2 == 0 else 0)
+        self._set_status("● FLASH OK" if rc2 == 0 else "Flash failed")
         return rc2 == 0
+
+
+    def show_payload_library(self) -> None:
+        """Save and load named payloads."""
+        win = tk.Toplevel(self)
+        win.title("Payload Library")
+        win.geometry("520x420")
+        win.transient(self)
+        t = getattr(self, "_theme", THEMES["dark"])
+        win.configure(bg=t["bg"])
+        f = ttk.Frame(win, padding=16)
+        f.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(f, text="Saved payloads", style="Section.TLabel").pack(anchor=tk.W)
+        listbox = tk.Listbox(f, height=12, activestyle="dotbox")
+        listbox.pack(fill=tk.BOTH, expand=True, pady=(6, 8))
+        listbox.configure(
+            bg=t.get("text_bg", "#000"),
+            fg=t.get("text_fg", "#fff"),
+            selectbackground=t["accent"],
+            selectforeground=t.get("on_accent", "#fff"),
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground=t.get("line", "#333"),
+            font=(tkfont.nametofont("TkDefaultFont").actual("family"),
+                  int(tkfont.nametofont("TkDefaultFont").actual("size"))),
+        )
+
+        items = load_payload_library()
+
+        def refresh() -> None:
+            listbox.delete(0, tk.END)
+            for it in items:
+                name = it.get("name", "Untitled")
+                desc = (it.get("description") or "").strip()
+                listbox.insert(tk.END, f"{name}  -  {desc}" if desc else name)
+
+        refresh()
+
+        def load_selected() -> None:
+            sel = listbox.curselection()
+            if not sel:
+                return
+            it = items[sel[0]]
+            self.script.delete("1.0", tk.END)
+            self.script.insert("1.0", it.get("script", ""))
+            self._highlight_all()
+            self._set_status(f"Loaded: {it.get('name', 'payload')}")
+            win.destroy()
+
+        def save_current() -> None:
+            dlg = tk.Toplevel(win)
+            dlg.title("Save payload")
+            dlg.geometry("400x200")
+            dlg.transient(win)
+            dlg.configure(bg=t["bg"])
+            ff = ttk.Frame(dlg, padding=14)
+            ff.pack(fill=tk.BOTH, expand=True)
+            ttk.Label(ff, text="Name").pack(anchor=tk.W)
+            name_var = tk.StringVar(value="My payload")
+            ttk.Entry(ff, textvariable=name_var).pack(fill=tk.X, pady=(2, 8))
+            ttk.Label(ff, text="Description").pack(anchor=tk.W)
+            desc_var = tk.StringVar()
+            ttk.Entry(ff, textvariable=desc_var).pack(fill=tk.X, pady=(2, 12))
+
+            def do_save() -> None:
+                name = name_var.get().strip() or "Untitled"
+                desc = desc_var.get().strip()
+                script = self.script.get("1.0", "end-1c")
+                items.append({"name": name, "description": desc, "script": script})
+                save_payload_library(items)
+                refresh()
+                dlg.destroy()
+                self._set_status(f"Saved: {name}")
+
+            ttk.Button(ff, text="Save", style="Accent.TButton", command=do_save).pack(anchor=tk.E)
+
+        def delete_selected() -> None:
+            sel = listbox.curselection()
+            if not sel:
+                return
+            name = items[sel[0]].get("name", "")
+            if messagebox.askyesno("Delete", f"Delete “{name}” from library?"):
+                items.pop(sel[0])
+                save_payload_library(items)
+                refresh()
+
+        btnrow = ttk.Frame(f)
+        btnrow.pack(fill=tk.X)
+        ttk.Button(btnrow, text="Load", style="Accent.TButton", command=load_selected).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(btnrow, text="Save current", command=save_current).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(btnrow, text="Delete", command=delete_selected).pack(side=tk.LEFT)
+
+        listbox.bind("<Double-Button-1>", lambda e: load_selected())
+
+    def show_shortcuts(self) -> None:
+        """Keyboard shortcuts overview."""
+        text = (
+            "Editor\n"
+            "  Ctrl+Z / Ctrl+Y     Undo / Redo\n"
+            "  Ctrl+F              Find\n"
+            "  Ctrl+H              Replace\n"
+            "  Ctrl+G              Go to line\n"
+            "  Tab / Ctrl+Space    Autocomplete\n"
+            "\n"
+            "Files\n"
+            "  Drag & drop         Drop a .txt or .ds file into the editor\n"
+            "  Open / Save .ino    Toolbar buttons\n"
+            "\n"
+            "Device\n"
+            "  Upload              Compile + flash when in BOOT\n"
+            "  Compile             Build firmware only\n"
+            "\n"
+            "BOOT mode\n"
+            "  Hold a magnet against the USB while plugging it in\n"
+            "  (or hold the BOOT button if your board has one).\n"
+        )
+        messagebox.showinfo("Shortcuts", text)
+
+    def _on_drop_files(self, event) -> None:
+        """Handle dropped files (tkinterdnd2 style)."""
+        try:
+            data = event.data
+            # data may be {path} or path list
+            paths = []
+            if data.startswith("{"):
+                import re as _re
+                paths = _re.findall(r"\{([^}]+)\}", data)
+            else:
+                paths = data.split()
+            for path in paths:
+                path = path.strip().strip("{}")
+                if path.lower().endswith((".txt", ".ds", ".duck", ".ino")):
+                    content = Path(path).read_text(encoding="utf-8", errors="replace")
+                    self.script.delete("1.0", tk.END)
+                    self.script.insert("1.0", content)
+                    self._highlight_all()
+                    self._set_status(f"Opened {Path(path).name}")
+                    break
+        except Exception as e:
+            self._log(f"Drop failed: {e}")
+
+    def open_dropped_or_file(self, path: str) -> None:
+        """Open a script file path into the editor."""
+        try:
+            content = Path(path).read_text(encoding="utf-8", errors="replace")
+            self.script.delete("1.0", tk.END)
+            self.script.insert("1.0", content)
+            self._highlight_all()
+            self._set_status(f"Opened {Path(path).name}")
+        except Exception as e:
+            messagebox.showerror("Open", str(e))
+
 
     def compile_only(self) -> None:
         """Compile payload and keep firmware ready for BOOT auto-flash or UPLOAD."""
@@ -2421,15 +2787,15 @@ class App(tk.Tk):
                 fw = self._run_compile()
                 if fw is None:
                     self._set_status("Compile failed")
-                    self.after(0, lambda: messagebox.showerror("Compile", "Compile failed — see log."))
+                    self.after(0, lambda: messagebox.showerror("Compile", "Compile failed. See log."))
                     return
                 self._set_progress(100)
                 if self.auto_upload_var.get():
-                    self._set_status("● COMPILED — waiting for BOOT")
-                    self._log("Compiled — waiting for BOOT")
+                    self._set_status("Compiled, waiting for BOOT")
+                    self._log("Compiled, waiting for BOOT")
                     ok, _ = bootloader_present()
                     if ok:
-                        self._log("BOOT present — flashing")
+                        self._log("BOOT present, flashing")
                         if self._run_flash(fw):
                             self._set_progress(100)
                             self._set_status("● FLASH OK")
@@ -2440,12 +2806,12 @@ class App(tk.Tk):
                                 0,
                                 lambda: messagebox.showerror(
                                     "Upload",
-                                    "Flash failed — chip in BOOT? Drivers OK? See log.",
+                                    "Flash failed. Is the chip in BOOT mode (magnet on USB while plugging in)? Check drivers. See log.",
                                 ),
                             )
                 else:
-                    self._set_status("● COMPILED — press UPLOAD")
-                    self._log("Compiled — press UPLOAD to flash")
+                    self._set_status("Compiled, press Upload")
+                    self._log("Compiled, press Upload to flash")
             finally:
                 self._busy = False
                 self.after(0, lambda: self.upload_btn.configure(state="normal"))
@@ -2458,7 +2824,7 @@ class App(tk.Tk):
         if self._busy:
             return
         if not self._firmware_ready():
-            self._set_status("No firmware — COMPILE first")
+            self._set_status("No firmware, press Compile first")
             return
         fw = Path(self._fw_path)  # type: ignore[arg-type]
         self._busy = True
@@ -2476,7 +2842,7 @@ class App(tk.Tk):
                         0,
                         lambda: messagebox.showerror(
                             "Upload",
-                            "Flash failed — chip in BOOT? Drivers OK? See log.",
+                            "Flash failed. Is the chip in BOOT mode (magnet on USB while plugging in)? Check drivers. See log.",
                         ),
                     )
             finally:
@@ -2509,7 +2875,7 @@ class App(tk.Tk):
                 fw = self._run_compile()
                 if fw is None:
                     self._set_status("Compile failed")
-                    self.after(0, lambda: messagebox.showerror("Upload", "Compile failed — see log."))
+                    self.after(0, lambda: messagebox.showerror("Upload", "Compile failed. See log."))
                     return
                 if self._run_flash(fw):
                     self._set_progress(100)
@@ -2521,7 +2887,7 @@ class App(tk.Tk):
                         0,
                         lambda: messagebox.showerror(
                             "Upload",
-                            "Flash failed — chip in BOOT? Drivers OK? See log.",
+                            "Flash failed. Is the chip in BOOT mode (magnet on USB while plugging in)? Check drivers. See log.",
                         ),
                     )
             finally:

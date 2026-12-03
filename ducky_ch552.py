@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""DuckyCH552 v1.9.4 — expands payload then runs full app (works frozen + source)."""
+"""DuckyCH552 v1.9.6 - expands payload then runs full app (works frozen + source)."""
 from __future__ import annotations
 
 import base64
@@ -60,7 +60,7 @@ def main() -> None:
             runtime_dir = Path(__file__).resolve().parent
 
         full = runtime_dir / "_ducky_runtime.py"
-        marker = b'APP_VERSION = "1.9.4"'
+        marker = b'APP_VERSION = "1.9.6"'
 
         need_extract = True
         if full.is_file():

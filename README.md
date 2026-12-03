@@ -2,15 +2,15 @@
 
 Paste **DuckyScript** → **Upload** to a CH552 (convert + compile with ch55xduino + flash).
 
-**v1.9.2** — Refined Apple HIG UI (system colors, typography hierarchy, breathing room, quiet status).
+**v1.9.6** - Plain desktop UI: system UI font, compact toolbar, low-saturation colours. The action bar wraps onto extra lines when the window gets narrow, so no button is ever cut off.
 
-## UI (Apple Design principles)
+## UI
 
-- Default **dark** theme uses systemBackground / secondarySystemBackground / label hierarchy
-- Primary action (**Upload**) is the clear accent; secondary actions stay calm
-- SF Pro / Segoe UI / system fonts, generous padding, flat controls (no XP bevel)
-- Status lives bottom-left in green — no success dialogs cluttering the flow
-- Optional **light** and **cyber** (red/black) themes
+- **Dark** by default (flat grey); **Light** and **Cyber** (dark/red) optional
+- System UI font for controls, monospace only for the script editor and log
+- Compact toolbar: **Upload** is the primary action, the rest are standard buttons in one bar
+- Short status line at the bottom; details and errors go to the log
+- Toolbar wraps onto extra lines instead of clipping on narrow windows
 
 ## Features
 
