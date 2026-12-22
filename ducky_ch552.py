@@ -8,6 +8,16 @@ import sys
 import zlib
 from pathlib import Path
 
+# Pre-import tkinter submodules used dynamically by _ducky_runtime.py so PyInstaller
+# bundles them in frozen builds (e.g., avoids ImportError: cannot import name 'font').
+if getattr(sys, "frozen", False):
+    try:
+        import tkinter as _tk  # noqa: F401
+        from tkinter import filedialog, font, messagebox, scrolledtext, ttk  # noqa: F401
+    except Exception:
+        pass
+
+
 def _err(msg: str) -> None:
     """Show error even when stderr is None or when running as --windowed EXE."""
     try:
@@ -26,6 +36,7 @@ def _err(msg: str) -> None:
     except Exception:
         pass
 
+
 def _resource_root() -> Path:
     """Return the folder that contains _payload (works for source and PyInstaller)."""
     if getattr(sys, "frozen", False):
@@ -35,6 +46,7 @@ def _resource_root() -> Path:
             return Path(meipass)
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
+
 
 def load_blob() -> bytes:
     root = _resource_root()
@@ -50,6 +62,7 @@ def load_blob() -> bytes:
 
     _err(f"Missing _payload folder.\nLooked in:\n{root}")
     sys.exit(1)
+
 
 def main() -> None:
     try:
@@ -84,6 +97,7 @@ def main() -> None:
         tb = traceback.format_exc()
         _err(f"Launch error:\n{e}\n\n{tb}")
         sys.exit(1)
+
 
 if __name__ == "__main__":
     main()
