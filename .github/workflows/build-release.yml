@@ -158,9 +158,10 @@ jobs:
           if-no-files-found: error
 
   release:
-    # Do not block the release on the arm64 macOS runner, which can sit in
-    # GitHub's queue for a long time; it attaches its zip when it finishes.
-    needs: [windows, linux, macos-x64]
+    # Publish as soon as the fast Windows/Linux builds pass. The macOS runners
+    # can sit in GitHub's queue for a long time; each macOS zip is attached to
+    # this same release as soon as its build finishes.
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.ver.outputs.tag }}
@@ -178,7 +179,6 @@ jobs:
           cp artifacts/DuckyCH552-windows/DuckyCH552.exe release/DuckyCH552-windows.exe
           cp artifacts/DuckyCH552-linux/DuckyCH552 release/DuckyCH552-linux
           chmod +x release/DuckyCH552-linux
-          cp artifacts/DuckyCH552-macos-x64/DuckyCH552-macos-x64.zip release/
           ls -la release/
 
       - name: Resolve version
@@ -209,21 +209,35 @@ jobs:
           files: |
             release/DuckyCH552-windows.exe
             release/DuckyCH552-linux
-            release/DuckyCH552-macos-x64.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  attach-macos-x64:
+    needs: [release, macos-x64]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download macOS x64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: DuckyCH552-macos-x64
+          path: macos-x64
+      - name: Attach macOS x64 zip to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh release upload "$TAG" macos-x64/DuckyCH552-macos-x64.zip --clobber --repo "$GITHUB_REPOSITORY"
 
   attach-macos-arm64:
     needs: [release, macos-arm64]
     runs-on: ubuntu-latest
     steps:
-      - name: Download arm64 artifact
+      - name: Download macOS arm64 artifact
         uses: actions/download-artifact@v4
         with:
           name: DuckyCH552-macos-arm64
-          path: arm64
-      - name: Attach arm64 zip to release
+          path: macos-arm64
+      - name: Attach macOS arm64 zip to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.release.outputs.tag }}
-        run: gh release upload "$TAG" arm64/DuckyCH552-macos-arm64.zip --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" macos-arm64/DuckyCH552-macos-arm64.zip --clobber --repo "$GITHUB_REPOSITORY"
