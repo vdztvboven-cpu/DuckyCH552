@@ -18,21 +18,28 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install build dependencies
+        shell: bash
         run: |
           python -m pip install --upgrade pip
           python -m pip install pyinstaller pyusb
+          python -c "import tkinter; print('tkinter OK')"
       - name: Build EXE
+        shell: bash
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name DuckyCH552 `
-            --add-data "tools;tools" `
-            --add-data "_payload;_payload" `
-            --hidden-import=usb --hidden-import=usb.core --hidden-import=usb.util `
-            --hidden-import=urllib --hidden-import=urllib.request --hidden-import=urllib.error `
-            --hidden-import=urllib.parse --hidden-import=http --hidden-import=http.client `
-            --hidden-import=ssl `
-            --hidden-import=tarfile --hidden-import=zipfile --hidden-import=platform `
-            --hidden-import=json --hidden-import=threading --hidden-import=tempfile `
-            --hidden-import=ducky_core ducky_ch552.py
+          python -m PyInstaller --noconfirm --onefile --windowed --name DuckyCH552 \
+            --add-data "tools;tools" \
+            --add-data "_payload;_payload" \
+            --hidden-import=usb --hidden-import=usb.core --hidden-import=usb.util \
+            --hidden-import=usb.backend.libusb1 \
+            --hidden-import=urllib --hidden-import=urllib.request --hidden-import=urllib.error \
+            --hidden-import=urllib.parse --hidden-import=http --hidden-import=http.client \
+            --hidden-import=ssl --hidden-import=tarfile --hidden-import=zipfile \
+            --hidden-import=platform --hidden-import=json --hidden-import=threading \
+            --hidden-import=tempfile \
+            --hidden-import=tkinter --hidden-import=tkinter.ttk \
+            --hidden-import=tkinter.filedialog --hidden-import=tkinter.font \
+            --hidden-import=tkinter.messagebox --hidden-import=tkinter.scrolledtext \
+            ducky_ch552.py
       - uses: actions/upload-artifact@v4
         with:
           name: DuckyCH552-windows
@@ -43,60 +50,119 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - name: Install system deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y libusb-1.0-0
+          sudo apt-get install -y python3 python3-venv python3-tk libusb-1.0-0
       - name: Install build dependencies
         run: |
+          python3 -m venv .venv-build
+          . .venv-build/bin/activate
           python -m pip install --upgrade pip
           python -m pip install pyinstaller pyusb
+          python -c "import tkinter; print('tkinter OK')"
       - name: Build binary
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name DuckyCH552 \
+          . .venv-build/bin/activate
+          python -m PyInstaller --noconfirm --onefile --windowed --name DuckyCH552 \
             --add-data "tools:tools" \
             --add-data "_payload:_payload" \
             --hidden-import=usb --hidden-import=usb.core --hidden-import=usb.util \
-            --hidden-import=urllib --hidden-import=urllib.request \
+            --hidden-import=usb.backend.libusb1 \
+            --hidden-import=urllib --hidden-import=urllib.request --hidden-import=urllib.error \
             --hidden-import=tarfile --hidden-import=zipfile \
-            --hidden-import=ducky_core ducky_ch552.py
+            --hidden-import=tkinter --hidden-import=tkinter.ttk \
+            --hidden-import=tkinter.filedialog --hidden-import=tkinter.font \
+            --hidden-import=tkinter.messagebox --hidden-import=tkinter.scrolledtext \
+            ducky_ch552.py
       - uses: actions/upload-artifact@v4
         with:
           name: DuckyCH552-linux
           path: dist/DuckyCH552
           if-no-files-found: error
 
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            arch: x64
+          - os: macos-15
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller pyusb
+          python -c "import tkinter; print('tkinter OK')"
+      - name: Build .app
+        run: |
+          python -m PyInstaller --noconfirm --onefile --windowed --name DuckyCH552 \
+            --add-data "tools:tools" \
+            --add-data "_payload:_payload" \
+            --hidden-import=usb --hidden-import=usb.core --hidden-import=usb.util \
+            --hidden-import=usb.backend.libusb1 \
+            --hidden-import=urllib --hidden-import=urllib.request --hidden-import=urllib.error \
+            --hidden-import=urllib.parse --hidden-import=http --hidden-import=http.client \
+            --hidden-import=ssl --hidden-import=tarfile --hidden-import=zipfile \
+            --hidden-import=platform --hidden-import=json --hidden-import=threading \
+            --hidden-import=tempfile \
+            --hidden-import=tkinter --hidden-import=tkinter.ttk \
+            --hidden-import=tkinter.filedialog --hidden-import=tkinter.font \
+            --hidden-import=tkinter.messagebox --hidden-import=tkinter.scrolledtext \
+            ducky_ch552.py
+      - name: Zip .app
+        run: |
+          cd dist
+          ditto -c -k --keepParent "DuckyCH552.app" "../DuckyCH552-macos-${{ matrix.arch }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DuckyCH552-macos-${{ matrix.arch }}
+          path: DuckyCH552-macos-${{ matrix.arch }}.zip
+          if-no-files-found: error
+
   release:
-    needs: [windows, linux]
+    needs: [windows, linux, macos]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
           path: artifacts
 
       - name: Package
+        shell: bash
         run: |
           mkdir -p release
           cp artifacts/DuckyCH552-windows/DuckyCH552.exe release/DuckyCH552-windows.exe
           cp artifacts/DuckyCH552-linux/DuckyCH552 release/DuckyCH552-linux
           chmod +x release/DuckyCH552-linux
+          cp artifacts/DuckyCH552-macos-x64/DuckyCH552-macos-x64.zip release/
+          cp artifacts/DuckyCH552-macos-arm64/DuckyCH552-macos-arm64.zip release/
           ls -la release/
 
       - name: Resolve version
         id: ver
         shell: bash
         run: |
+          ver=$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' _ducky_runtime.py | head -n1)
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-            echo "name=DuckyCH552 ${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            tag="${GITHUB_REF_NAME}"
+            name="DuckyCH552 ${tag}"
           else
-            echo "tag=v1.9.1" >> "$GITHUB_OUTPUT"
-            echo "name=DuckyCH552 v1.9.1" >> "$GITHUB_OUTPUT"
+            tag="v${ver}-build.${GITHUB_RUN_NUMBER}"
+            name="DuckyCH552 ${tag}"
           fi
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
@@ -105,8 +171,12 @@ jobs:
           name: ${{ steps.ver.outputs.name }}
           draft: false
           prerelease: false
+          generate_release_notes: true
+          overwrite_files: true
           files: |
             release/DuckyCH552-windows.exe
             release/DuckyCH552-linux
+            release/DuckyCH552-macos-x64.zip
+            release/DuckyCH552-macos-arm64.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

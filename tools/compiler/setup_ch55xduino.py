@@ -126,7 +126,9 @@ def patch_sdcc_sh() -> None:
         return
     count = 0
     for target in tools_root.glob("*/wrapper/sdcc.sh"):
-        shutil.copy2(patch, target)
+        shutil.copyfile(patch, target)
+        # Never inherit the source file mode: sdcc.sh must stay executable.
+        target.chmod(target.stat().st_mode | 0o755)
         print(f"Patched (ash-compatible): {target}")
         count += 1
     if count == 0:

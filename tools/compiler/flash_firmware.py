@@ -26,7 +26,12 @@ def find_cli() -> Path:
     exe = CLI_DIR / name
     if exe.is_file():
         return exe
-    raise SystemExit(f"arduino-cli not found at {exe}")
+    import shutil
+
+    found = shutil.which("arduino-cli")
+    if found:
+        return Path(found)
+    raise SystemExit(f"arduino-cli not found at {exe}\nRun: python setup_ch55xduino.py")
 
 
 def win_kwargs() -> dict:
@@ -65,14 +70,24 @@ def main() -> int:
     print(">", " ".join(cmd), flush=True)
     print("Put CH552 in BOOT mode if not already.", flush=True)
 
-    r = subprocess.run(
-        cmd,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        **win_kwargs(),
-    )
+    try:
+        # arduino-cli retries forever when no bootloader is attached, so cap
+        # the upload attempt instead of hanging the GUI.
+        r = subprocess.run(
+            cmd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=35,
+            **win_kwargs(),
+        )
+    except subprocess.TimeoutExpired as e:
+        for stream in (e.stdout, e.stderr):
+            if stream:
+                txt = stream.decode("utf-8", errors="replace") if isinstance(stream, bytes) else stream
+                print(txt, end="" if txt.endswith("\n") else "\n", flush=True)
+        print("upload timed out after 35s (is the CH552 in BOOT mode?)", file=sys.stderr, flush=True)
+        return 1
     if r.stdout:
         print(r.stdout, end="" if r.stdout.endswith("\n") else "\n", flush=True)
     if r.stderr:
@@ -81,7 +96,7 @@ def main() -> int:
         print(f"upload exit {r.returncode}", flush=True)
         # Fallback message for pyusb path users
         print(
-            "Tip: chip in BOOT mode. Windows: Zadig libusb on PID 55E0.",
+            "Tip: chip in BOOT mode. Linux/macOS: install libusb. Windows: Zadig libusb on PID 55E0.",
             flush=True,
         )
     return r.returncode

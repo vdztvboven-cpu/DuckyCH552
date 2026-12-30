@@ -8,3 +8,6 @@ build/
 *.spec
 ducky_ch552_config.json
 .DS_Store
+
+.venv-build/
+tools/compiler/last_build/

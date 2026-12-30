@@ -6,15 +6,16 @@ Layouts, script check, bootloader status, progress, theme, toolchain install.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
 import platform
+import queue
 import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import threading
 import webbrowser
@@ -27,17 +28,39 @@ from urllib.request import Request, urlopen, urlretrieve  # noqa: F401
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, scrolledtext, ttk
 
-APP_VERSION = "1.9.6"
+APP_VERSION = "1.10.0"
 GITHUB_REPO = "vdztvboven-cpu/DuckyCH552"
 ZADIG_URL = "https://zadig.akeo.ie/"
 
 # ---------------------------------------------------------------------------
-# Paths
+# Paths (portable next to the app when writable, user data dir otherwise)
 # ---------------------------------------------------------------------------
 
+def _user_data_dir() -> Path:
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "DuckyCH552"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "DuckyCH552"
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "DuckyCH552"
+
+
+def _dir_writable(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / f".write_test_{os.getpid()}"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
 if getattr(sys, "frozen", False):
-    ROOT = Path(sys.executable).resolve().parent
-    BUNDLE = Path(getattr(sys, "_MEIPASS", ROOT))
+    _EXE_DIR = Path(sys.executable).resolve().parent
+    BUNDLE = Path(getattr(sys, "_MEIPASS", _EXE_DIR))
+    ROOT = _EXE_DIR if _dir_writable(_EXE_DIR) else _user_data_dir()
 else:
     ROOT = Path(__file__).resolve().parent
     BUNDLE = ROOT
@@ -46,25 +69,24 @@ BUNDLE_TOOLS = BUNDLE / "tools" if (BUNDLE / "tools").is_dir() else ROOT / "tool
 TOOLS = ROOT / "tools"
 TOOLS.mkdir(parents=True, exist_ok=True)
 
+# Never copy the downloaded toolchain / build results from the bundle.
+_SKIP_TOOL_DIRS = {"arduino-cli", "arduino-data", "last_build", "__pycache__"}
+
 
 def _ensure_tool_tree() -> None:
     if BUNDLE_TOOLS.resolve() == TOOLS.resolve():
         return
-    for rel in (
-        "flasher/ch55x_flash.py",
-        "compiler/setup_ch55xduino.py",
-        "compiler/compile_sketch.py",
-        "compiler/flash_firmware.py",
-        "compiler/patches/sdcc.sh",
-        "drivers/README.txt",
-        "drivers/install_udev.sh",
-    ):
-        src = BUNDLE_TOOLS / rel
-        dst = TOOLS / rel
+    for src in BUNDLE_TOOLS.rglob("*"):
         if not src.is_file():
             continue
+        rel = src.relative_to(BUNDLE_TOOLS)
+        if any(part in _SKIP_TOOL_DIRS for part in rel.parts):
+            continue
+        dst = TOOLS / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         try:
+            if dst.is_file() and dst.read_bytes() == src.read_bytes():
+                continue
             shutil.copy2(src, dst)
         except OSError:
             pass
@@ -78,6 +100,71 @@ SETUP_COMPILER = COMPILER_DIR / "setup_ch55xduino.py"
 COMPILE_SCRIPT = COMPILER_DIR / "compile_sketch.py"
 FLASH_SCRIPT = COMPILER_DIR / "flash_firmware.py"
 CONFIG_PATH = ROOT / "ducky_ch552_config.json"
+
+
+def _find_libusb() -> str | None:
+    """Locate libusb-1.0 on Linux/macOS (Homebrew/MacPorts paths included)."""
+    import ctypes.util
+
+    found = ctypes.util.find_library("usb-1.0")
+    if found:
+        return found
+    candidates = []
+    if sys.platform == "darwin":
+        candidates = [
+            "/opt/homebrew/lib/libusb-1.0.dylib",
+            "/usr/local/lib/libusb-1.0.dylib",
+            "/opt/local/lib/libusb-1.0.dylib",
+            "/Library/Developer/CommandLineTools/usr/lib/libusb-1.0.dylib",
+        ]
+    elif sys.platform.startswith("linux"):
+        candidates = [
+            "libusb-1.0.so.0",
+            "libusb-1.0.so",
+            "/usr/lib/x86_64-linux-gnu/libusb-1.0.so.0",
+            "/usr/lib/aarch64-linux-gnu/libusb-1.0.so.0",
+            "/usr/lib64/libusb-1.0.so.0",
+            "/usr/lib/libusb-1.0.so.0",
+        ]
+    for cand in candidates:
+        if os.path.isabs(cand) and not os.path.exists(cand):
+            continue
+        return cand
+    return None
+
+
+def _libusb_backend():
+    try:
+        import usb.backend.libusb1 as libusb1  # type: ignore
+    except Exception:
+        return None
+    try:
+        be = libusb1.get_backend()
+        if be is not None:
+            return be
+    except Exception:
+        pass
+    lib = _find_libusb()
+    if lib:
+        try:
+            return libusb1.get_backend(find_library=lambda _name: lib)
+        except Exception:
+            return None
+    return None
+
+
+def _subprocess_kwargs() -> dict:
+    """Hide console windows for child processes on Windows."""
+    if sys.platform != "win32":
+        return {}
+    kwargs: dict = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    try:
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        kwargs["startupinfo"] = si
+    except Exception:
+        pass
+    return kwargs
 
 
 def load_config() -> dict:
@@ -177,8 +264,11 @@ def run_python_script(script: Path, args: list[str] | None = None, timeout: int 
             capture_output=True,
             text=True,
             timeout=timeout,
+            **_subprocess_kwargs(),
         )
         return p.returncode, (p.stdout or "") + (p.stderr or "")
+    except subprocess.TimeoutExpired:
+        return 1, f"Helper timed out after {timeout}s: {script.name}"
     except Exception as e:
         return 1, str(e)
 
@@ -191,8 +281,7 @@ def _bootloader_pyusb() -> tuple[bool, str]:
         return False, "pyusb not installed (pip install pyusb)"
     # Prefer libusb1 backend when available (Windows needs Zadig + libusb)
     try:
-        import usb.backend.libusb1 as libusb1  # type: ignore
-        be = libusb1.get_backend()
+        be = _libusb_backend()
         if be is not None:
             for vid in (0x4348, 0x1A86):
                 dev = usb.core.find(idVendor=vid, idProduct=0x55E0, backend=be)
@@ -277,10 +366,40 @@ def _bootloader_linux_sysfs() -> tuple[bool, str]:
         return False, f"sysfs: {e}"
 
 
+def _bootloader_macos_ioreg() -> tuple[bool, str]:
+    """macOS fallback without pyusb: inspect the USB device tree via IOKit."""
+    if sys.platform != "darwin":
+        return False, "n/a"
+    try:
+        import plistlib
+
+        p = subprocess.run(
+            ["ioreg", "-p", "IOUSB", "-l", "-w", "0", "-a"],
+            capture_output=True,
+            timeout=5,
+        )
+        if p.returncode == 0 and p.stdout:
+            data = plistlib.loads(p.stdout)
+            stack = [data]
+            while stack:
+                node = stack.pop()
+                if isinstance(node, dict):
+                    vid = node.get("idVendor")
+                    pid = node.get("idProduct")
+                    if vid in (0x4348, 0x1A86) and pid == 0x55E0:
+                        return True, f"BOOT ready (IORegistry VID {vid:04X}:55E0)"
+                    stack.extend(node.values())
+                elif isinstance(node, list):
+                    stack.extend(node)
+        return False, "Not in bootloader"
+    except Exception as e:
+        return False, f"ioreg: {e}"
+
+
 def bootloader_present() -> tuple[bool, str]:
     """
     Return (found, message).
-    Order: pyusb → Windows PnP → Linux sysfs.
+    Order: pyusb → OS fallback (Windows PnP / Linux sysfs / macOS IOKit).
     """
     ok, msg = _bootloader_pyusb()
     if ok:
@@ -299,6 +418,11 @@ def bootloader_present() -> tuple[bool, str]:
         if ok3:
             return True, msg3
         return False, msg if "Not in bootloader" not in msg else msg3
+    if sys.platform == "darwin":
+        ok4, msg4 = _bootloader_macos_ioreg()
+        if ok4:
+            return True, msg4
+        return False, msg if "Not in bootloader" not in msg else msg4
     return False, msg
 
 
@@ -318,17 +442,24 @@ def _map_letters(swap: dict[str, str] | None = None) -> dict[str, list]:
     return out
 
 
+# Raw HID usage for the ISO "Non-US \ and |" key (left of Z). ch55xduino's
+# Keyboard_press() treats values >= 136 as raw HID usages (k - 136).
+_ISO_BSLASH = 136 + 0x64  # 0xEC
+
+
 def _build_azerty() -> dict[str, list]:
     m = _map_letters({"a": "q", "q": "a", "z": "w", "w": "z", "m": ";"})
     for d in "0123456789":
         m[d] = [d, 1]
     for r in [
-        ["&", "1", 0], ['"', "3", 0], ["'", "4", 0], ["(", "5", 0], ["!", "8", 0],
-        [")", "-", 0], ["-", "=", 0], ["_", "=", 1], ["$", "]", 0], ["*", "]", 1],
-        ["%", "'", 1], [",", "m", 0], ["?", "m", 1], [";", ",", 0], [".", ",", 1],
-        [":", ".", 0], ["/", ".", 1], ["=", "/", 0], ["+", "/", 1], ["|", "1", 2],
-        ["@", "2", 2], ["#", "3", 2], ["^", "6", 2], ["{", "9", 2], ["}", "0", 2],
-        ["[", "[", 2], ["]", "]", 2], ["`", "\\", 2], ["~", "/", 2], [" ", " ", 0],
+        ["&", "1", 0], ["!", "8", 0], ["(", "5", 0], ['"', "3", 0], ["'", "4", 0],
+        ["-", "=", 0], ["_", "=", 1], ["$", "]", 0], ["*", "]", 1], ["%", "'", 1],
+        [",", "m", 0], ["?", "m", 1], [";", ",", 0], [".", ",", 1], [":", ".", 0],
+        ["/", ".", 1], ["=", "/", 0], ["+", "/", 1], [")", "-", 0],
+        ["|", "1", 2], ["@", "2", 2], ["#", "3", 2], ["^", "6", 2],
+        ["{", "9", 2], ["}", "0", 2], ["[", "[", 2], ["]", "]", 2],
+        ["`", "\\", 2], ["~", "/", 2], ["\\", _ISO_BSLASH, 2],
+        ["<", _ISO_BSLASH, 0], [">", _ISO_BSLASH, 1], [" ", " ", 0],
     ]:
         m[r[0]] = [r[1], r[2]]
     return m
@@ -340,11 +471,19 @@ def _build_de() -> dict[str, list]:
     for d in "0123456789":
         m[d] = [d, 0]
     for r in [
-        ["ß", "-", 0], ["?", "/", 1], ["ü", "[", 0], ["Ü", "[", 1],
+        ["!", "1", 1], ['"', "2", 1], ["§", "3", 1], ["$", "4", 1],
+        ["%", "5", 1], ["&", "6", 1], ["/", "7", 1], ["(", "8", 1],
+        [")", "9", 1], ["=", "0", 1],
+        ["ß", "-", 0], ["?", "-", 1], ["\\", "-", 2],
+        ["ü", "[", 0], ["Ü", "[", 1], ["+", "]", 0], ["*", "]", 1], ["~", "]", 2],
         ["ö", ";", 0], ["Ö", ";", 1], ["ä", "'", 0], ["Ä", "'", 1],
-        ["+", "]", 0], ["*", "]", 1], ["#", "\\", 0], ["'", "\\", 1],
+        ["#", "\\", 0], ["'", "\\", 1],
+        ["´", "=", 0], ["`", "=", 1], ["^", "`", 0], ["°", "`", 1],
         [",", ",", 0], [";", ",", 1], [".", ".", 0], [":", ".", 1],
-        ["-", "/", 0], ["_", "/", 1], ["@", "q", 2], ["€", "e", 2],
+        ["-", "/", 0], ["_", "/", 1],
+        ["@", "q", 2], ["€", "e", 2], ["{", "7", 2], ["[", "8", 2],
+        ["]", "9", 2], ["}", "0", 2],
+        ["<", _ISO_BSLASH, 0], [">", _ISO_BSLASH, 1], ["|", _ISO_BSLASH, 2],
         [" ", " ", 0],
     ]:
         m[r[0]] = [r[1], r[2]]
@@ -356,8 +495,15 @@ def _build_uk() -> dict[str, list]:
     for d in "0123456789":
         m[d] = [d, 0]
     for r in [
-        ["@", "'", 0], ['"', "'", 1], ["#", "\\", 0], ["~", "\\", 1],
-        ["£", "3", 1], ["€", "4", 2], [" ", " ", 0],
+        ["!", "1", 1], ['"', "2", 1], ["£", "3", 1], ["$", "4", 1],
+        ["%", "5", 1], ["^", "6", 1], ["&", "7", 1], ["*", "8", 1],
+        ["(", "9", 1], [")", "0", 1], ["_", "-", 1], ["+", "=", 1],
+        ["-", "-", 0], ["=", "=", 0], ["[", "[", 0], ["{", "[", 1],
+        ["]", "]", 0], ["}", "]", 1], [";", ";", 0], [":", ";", 1],
+        ["'", "'", 0], ["@", "'", 1], ["#", "\\", 0], ["~", "\\", 1],
+        [",", ",", 0], ["<", ",", 1], [".", ".", 0], [">", ".", 1],
+        ["/", "/", 0], ["?", "/", 1], ["`", "`", 0], ["€", "4", 2],
+        ["\\", _ISO_BSLASH, 0], ["|", _ISO_BSLASH, 1], [" ", " ", 0],
     ]:
         m[r[0]] = [r[1], r[2]]
     return m
@@ -368,9 +514,18 @@ def _build_es() -> dict[str, list]:
     for d in "0123456789":
         m[d] = [d, 0]
     for r in [
-        ["ñ", ";", 0], ["Ñ", ";", 1], ["ç", "'", 0], ["Ç", "'", 1],
+        ["!", "1", 1], ['"', "2", 1], ["·", "3", 1], ["$", "4", 1],
+        ["%", "5", 1], ["&", "6", 1], ["/", "7", 1], ["(", "8", 1],
+        [")", "9", 1], ["=", "0", 1],
+        ["?", "-", 0], ["¡", "-", 1], ["'", "'", 0], ["¨", "'", 1],
+        ["+", "]", 0], ["*", "]", 1], ["[", "[", 2], ["]", "]", 2],
+        ["{", "[", 1], ["}", "]", 1], ["^", "[", 0], ["`", "[", 1],
+        [",", ",", 0], [";", ",", 1], [".", ".", 0], [":", ".", 1],
+        ["-", "/", 0], ["_", "/", 1],
+        ["ñ", ";", 0], ["Ñ", ";", 1], ["ç", "'", 2], ["Ç", "'", 2],
         ["@", "2", 2], ["#", "3", 2], ["|", "1", 2], ["€", "e", 2],
-        [" ", " ", 0],
+        ["~", "4", 2], ["\\", "ç", 2],
+        ["<", _ISO_BSLASH, 0], [">", _ISO_BSLASH, 1], [" ", " ", 0],
     ]:
         m[r[0]] = [r[1], r[2]]
     return m
@@ -381,9 +536,19 @@ def _build_it() -> dict[str, list]:
     for d in "0123456789":
         m[d] = [d, 0]
     for r in [
-        ["ò", ";", 0], ["ç", ";", 1], ["à", "'", 0], ["°", "'", 1],
-        ["è", "[", 0], ["é", "[", 1], ["ù", "\\", 0], ["§", "\\", 1],
-        ["@", "ò", 2], ["#", "à", 2], ["€", "e", 2], [" ", " ", 0],
+        ["!", "1", 1], ['"', "2", 1], ["£", "3", 1], ["$", "4", 1],
+        ["%", "5", 1], ["&", "6", 1], ["/", "7", 1], ["(", "8", 1],
+        [")", "9", 1], ["=", "0", 1],
+        ["'", "-", 0], ["?", "-", 1], ["ì", "-", 2], ["^", "-", 2],
+        ["è", "[", 0], ["é", "[", 1], ["+", "]", 0], ["*", "]", 1],
+        ["[", "[", 2], ["]", "]", 2], ["{", "[", 1], ["}", "]", 1],
+        ["ò", ";", 0], ["ç", ";", 1], ["@", ";", 2], ["#", ";", 2],
+        ["à", "'", 0], ["°", "'", 1], ["ù", "\\", 0], ["§", "\\", 1],
+        [",", ",", 0], [";", ",", 1], [".", ".", 0], [":", ".", 1],
+        ["-", "/", 0], ["_", "/", 1],
+        ["€", "e", 2], ["~", "à", 2], ["`", "\\", 2],
+        ["\\", "`", 0], ["|", "`", 1],
+        ["<", _ISO_BSLASH, 0], [">", _ISO_BSLASH, 1], [" ", " ", 0],
     ]:
         m[r[0]] = [r[1], r[2]]
     return m
@@ -394,8 +559,19 @@ def _build_pt() -> dict[str, list]:
     for d in "0123456789":
         m[d] = [d, 0]
     for r in [
+        ["!", "1", 1], ['"', "2", 1], ["#", "3", 1], ["$", "4", 1],
+        ["%", "5", 1], ["&", "6", 1], ["/", "7", 1], ["(", "8", 1],
+        [")", "9", 1], ["=", "0", 1],
+        ["'", "-", 0], ["?", "-", 1], ["«", "-", 2], ["»", "=", 2],
+        ["+", "]", 0], ["*", "]", 1], ["[", "[", 2], ["]", "]", 2],
+        ["{", "[", 1], ["}", "]", 1], ["^", "[", 0], ["~", "[", 1],
         ["ç", ";", 0], ["Ç", ";", 1], ["º", "'", 0], ["ª", "'", 1],
-        ["@", "2", 2], ["#", "3", 2], ["€", "e", 2], [" ", " ", 0],
+        ["\\", ";", 2], ["|", ";", 2],
+        [",", ",", 0], [";", ",", 1], [".", ".", 0], [":", ".", 1],
+        ["-", "/", 0], ["_", "/", 1],
+        ["@", "2", 2], ["£", "3", 2], ["§", "4", 2], ["€", "e", 2],
+        ["`", "\\", 2],
+        ["<", _ISO_BSLASH, 0], [">", _ISO_BSLASH, 1], [" ", " ", 0],
     ]:
         m[r[0]] = [r[1], r[2]]
     return m
@@ -408,9 +584,20 @@ def _build_se() -> dict[str, list]:
     for d in "0123456789":
         m[d] = [d, 0]
     for r in [
+        ["!", "1", 1], ['"', "2", 1], ["#", "3", 1], ["¤", "4", 1],
+        ["%", "5", 1], ["&", "6", 1], ["/", "7", 1], ["(", "8", 1],
+        [")", "9", 1], ["=", "0", 1],
+        ["+", "-", 0], ["?", "-", 1], ["\\", "-", 2],
         ["å", "[", 0], ["Å", "[", 1], ["ä", "'", 0], ["Ä", "'", 1],
         ["ö", ";", 0], ["Ö", ";", 1], ["§", "`", 0], ["½", "`", 1],
-        ["€", "5", 2], ["@", "2", 2], ["£", "3", 2], [" ", " ", 0],
+        ["'", "#", 0], ["*", "#", 1], ["`", "=", 1],
+        [",", ",", 0], [";", ",", 1], [".", ".", 0], [":", ".", 1],
+        ["-", "/", 0], ["_", "/", 1],
+        ["<", _ISO_BSLASH, 0], [">", _ISO_BSLASH, 1], ["|", _ISO_BSLASH, 2],
+        ["$", "4", 2], ["€", "5", 2], ["@", "2", 2], ["£", "3", 2],
+        ["{", "7", 2], ["[", "8", 2], ["]", "9", 2], ["}", "0", 2],
+        ["^", "]", 1], ["~", "]", 2],
+        [" ", " ", 0],
     ]:
         m[r[0]] = [r[1], r[2]]
     return m
@@ -422,9 +609,20 @@ def _build_no() -> dict[str, list]:
     for d in "0123456789":
         m[d] = [d, 0]
     for r in [
+        ["!", "1", 1], ['"', "2", 1], ["#", "3", 1], ["¤", "4", 1],
+        ["%", "5", 1], ["&", "6", 1], ["/", "7", 1], ["(", "8", 1],
+        [")", "9", 1], ["=", "0", 1],
+        ["+", "-", 0], ["?", "-", 1], ["\\", "-", 2],
         ["å", "[", 0], ["Å", "[", 1], ["ø", ";", 0], ["Ø", ";", 1],
-        ["æ", "'", 0], ["Æ", "'", 1], ["@", "2", 2], ["£", "3", 2],
-        ["€", "5", 2], [" ", " ", 0],
+        ["æ", "'", 0], ["Æ", "'", 1], ["§", "`", 0], ["½", "`", 1],
+        ["'", "#", 0], ["*", "#", 1], ["`", "=", 1],
+        [",", ",", 0], [";", ",", 1], [".", ".", 0], [":", ".", 1],
+        ["-", "/", 0], ["_", "/", 1],
+        ["<", _ISO_BSLASH, 0], [">", _ISO_BSLASH, 1], ["|", _ISO_BSLASH, 2],
+        ["$", "4", 2], ["€", "5", 2], ["@", "2", 2], ["£", "3", 2],
+        ["{", "7", 2], ["[", "8", 2], ["]", "9", 2], ["}", "0", 2],
+        ["^", "]", 1], ["~", "]", 2],
+        [" ", " ", 0],
     ]:
         m[r[0]] = [r[1], r[2]]
     return m
@@ -436,10 +634,22 @@ def _build_br() -> dict[str, list]:
     for d in "0123456789":
         m[d] = [d, 0]
     for r in [
-        ["ç", ";", 0], ["Ç", ";", 1], ["~", "'", 0], ["^", "'", 1],
+        ["!", "1", 1], ["@", "2", 1], ["#", "3", 1], ["$", "4", 1],
+        ["%", "5", 1], ["¨", "6", 1], ["&", "7", 1], ["*", "8", 1],
+        ["(", "9", 1], [")", "0", 1], ["_", "-", 1], ["+", "=", 1],
+        ["-", "-", 0], ["=", "=", 0], ["§", "=", 2],
+        ["'", "'", 0], ['"', "'", 1], ["[", "'", 2], ["]", "'", 2],
+        ["{", "'", 2], ["}", "'", 2],
+        ["´", "`", 0], ["`", "`", 1], ["^", "`", 2], ["~", "`", 1],
+        [",", ",", 0], [";", ",", 1], [".", ".", 0], [":", ".", 1],
+        ["/", "q", 2], ["?", "w", 2],
+        ["ç", ";", 0], ["Ç", ";", 1],
         ["á", "a", 2], ["é", "e", 2], ["í", "i", 2], ["ó", "o", 2], ["ú", "u", 2],
-        ["ã", "a", 1], ["õ", "o", 1],  # approx
-        ["@", "2", 2], ["£", "3", 2], ["§", "=", 2], [" ", " ", 0],
+        ["ã", "a", 1], ["õ", "o", 1], ["â", "a", 2], ["ê", "e", 2], ["ô", "o", 2],
+        ["à", "a", 2], ["ü", "u", 2],
+        ["£", "3", 2], ["¢", "4", 2], ["¬", "6", 2], ["|", "\\", 2],
+        ["\\", _ISO_BSLASH, 0],
+        ["<", _ISO_BSLASH, 0], [">", _ISO_BSLASH, 1], [" ", " ", 0],
     ]:
         m[r[0]] = [r[1], r[2]]
     return m
@@ -479,14 +689,20 @@ MODS = {
 KEYS = {
     "ENTER": "KEY_RETURN", "RETURN": "KEY_RETURN", "ESC": "KEY_ESC", "ESCAPE": "KEY_ESC",
     "BACKSPACE": "KEY_BACKSPACE", "TAB": "KEY_TAB", "SPACE": "' '",
-    "CAPSLOCK": "KEY_CAPS_LOCK", "PRINTSCREEN": "KEY_PRINT_SCREEN",
-    "SCROLLLOCK": "KEY_SCROLL_LOCK", "PAUSE": "KEY_PAUSE", "INSERT": "KEY_INSERT",
+    "CAPSLOCK": "KEY_CAPS_LOCK",
+    # ch55xduino has no KEY_* defines for these; raw HID usage + 136 (>136
+    # selects the raw-key path in Keyboard_press()).
+    "PRINTSCREEN": "0xCE",  # HID 0x46
+    "SCROLLLOCK": "0xCF",   # HID 0x47
+    "PAUSE": "0xD0",        # HID 0x48
+    "MENU": "0xED",         # HID 0x65 (Application)
+    "INSERT": "KEY_INSERT",
     "HOME": "KEY_HOME", "PAGEUP": "KEY_PAGE_UP", "DELETE": "KEY_DELETE", "DEL": "KEY_DELETE",
     "END": "KEY_END", "PAGEDOWN": "KEY_PAGE_DOWN",
     "RIGHT": "KEY_RIGHT_ARROW", "RIGHTARROW": "KEY_RIGHT_ARROW",
     "LEFT": "KEY_LEFT_ARROW", "LEFTARROW": "KEY_LEFT_ARROW",
     "DOWN": "KEY_DOWN_ARROW", "DOWNARROW": "KEY_DOWN_ARROW",
-    "UP": "KEY_UP_ARROW", "UPARROW": "KEY_UP_ARROW", "MENU": "KEY_MENU",
+    "UP": "KEY_UP_ARROW", "UPARROW": "KEY_UP_ARROW",
 }
 
 KNOWN_CMDS = {
@@ -543,6 +759,8 @@ def validate_script(src: str) -> tuple[list[str], list[str]]:
         if cmd == "REPEAT":
             if not had_action:
                 errors.append(f"Line {n}: REPEAT has no prior action")
+            elif not arg.strip().isdigit():
+                warnings.append(f"Line {n}: REPEAT needs a count")
             continue
         if cmd in ("STRING", "STRINGLN"):
             if not arg and cmd == "STRING":
@@ -551,14 +769,14 @@ def validate_script(src: str) -> tuple[list[str], list[str]]:
             continue
         # Key combo line
         parts = line.strip().split()
-        if parts and parts[-1].isdigit():
+        if len(parts) > 1 and parts[-1].isdigit():
             parts = parts[:-1]
         unknown = []
         for tok in parts:
             u = tok.upper()
             if u in MODS or u in KEYS or re.match(r"^F([1-9]|1[0-2])$", u):
                 continue
-            if len(tok) == 1 and re.match(r"[a-zA-Z0-9]", tok):
+            if len(tok) == 1 and 0x21 <= ord(tok) <= 0x7E:
                 continue
             if u not in KNOWN_CMDS:
                 unknown.append(tok)
@@ -569,6 +787,17 @@ def validate_script(src: str) -> tuple[list[str], list[str]]:
 
     if not had_action and not errors:
         errors.append("No actionable commands (only REM/DEFAULT_DELAY?).")
+    return errors, warnings
+
+
+def collect_issues(src: str, layout: str, key_delay: int, boot_delay: int) -> tuple[list[str], list[str]]:
+    """validate_script() + layout conversion warnings, de-duplicated."""
+    errors, warnings = validate_script(src)
+    if not errors:
+        _, conv_warn = convert(src, layout, key_delay, boot_delay)
+        for w in conv_warn:
+            if w not in warnings:
+                warnings.append(w)
     return errors, warnings
 
 
@@ -611,7 +840,7 @@ def estimate_runtime_ms(src: str, key_delay: int = 2, boot_delay: int = 500) -> 
             total += last_action_ms * count
             continue
         if cmd in ("STRING", "STRINGLN"):
-            n = len(re.sub(r"[^\x20-\x7e]", "", arg))
+            n = len(re.sub(r"[\x00-\x1f\x7f]", "", arg))
             if cmd == "STRINGLN":
                 n += 1
             # each key: key_delay press + key_delay release (+ optional default_delay)
@@ -642,11 +871,32 @@ def estimate_runtime_ms(src: str, key_delay: int = 2, boot_delay: int = 500) -> 
     return total, detail
 
 
+def _c_key_literal(k) -> str:
+    """C expression for a key: printable char literal, or raw numeric keycode."""
+    if isinstance(k, int):
+        return f"0x{k:02X}"
+    if k == "'":
+        return "'\\''"
+    if k == "\\":
+        return "'\\\\'"
+    return f"'{k}'"
+
+
 def convert(src: str, layout: str = "us", key_delay: int = 2, boot_delay: int = 500):
-    mods, keys, warn = [], [], []
+    mods: list[int] = []
+    keys: list[str] = []
+    warn: list[str] = []
     default_delay = 0
-    last_count = 0
+    last_action: tuple[list[int], list[str]] | None = None
     table = LAYOUT_TABLES.get(layout)
+    try:
+        key_delay = max(0, min(500, int(key_delay)))
+    except (TypeError, ValueError):
+        key_delay = 2
+    try:
+        boot_delay = max(0, min(10000, int(boot_delay)))
+    except (TypeError, ValueError):
+        boot_delay = 500
 
     for i, raw in enumerate(src.splitlines()):
         line = raw.lstrip()
@@ -660,15 +910,16 @@ def convert(src: str, layout: str = "us", key_delay: int = 2, boot_delay: int = 
             continue
         if cmd in ("DEFAULT_DELAY", "DEFAULTDELAY"):
             try:
-                default_delay = int(arg)
+                default_delay = max(0, min(255, int(arg)))
             except ValueError:
                 default_delay = 0
             continue
 
-        item_mods, item_keys = [], []
+        item_mods: list[int] = []
+        item_keys: list[str] = []
         if cmd == "DELAY":
             try:
-                d = int(arg)
+                d = max(0, int(arg))
             except ValueError:
                 d = 0
             while d > 0:
@@ -678,38 +929,36 @@ def convert(src: str, layout: str = "us", key_delay: int = 2, boot_delay: int = 
                 d -= chunk
         elif cmd == "REPEAT":
             try:
-                count = int(arg) or 1
+                count = max(1, int(arg)) if arg.strip() else 1
             except ValueError:
                 count = 1
-            if last_count == 0:
+            if last_action is None:
                 warn.append(f"Line {n}: REPEAT has no prior action to repeat")
             else:
-                start = len(mods) - last_count
-                sm, sk = mods[start:], keys[start:]
+                lm, lk = last_action
                 for _ in range(count):
-                    mods.extend(sm)
-                    keys.extend(sk)
-                    if default_delay > 0:
-                        mods.append(0xFE)
-                        keys.append(hex_byte(min(default_delay, 255)))
+                    mods.extend(lm)
+                    keys.extend(lk)
             continue
         elif cmd in ("STRING", "STRINGLN"):
-            clean = re.sub(r"[^\x20-\x7e]", "", arg)
-            for ch in clean:
-                if table is not None:
+            for ch in arg:
+                o = ord(ch)
+                if o < 0x20 or o == 0x7F:
+                    continue
+                if table is None:
+                    if o > 0x7E:
+                        warn.append(f'Line {n}: US layout cannot type "{ch}" (non-ASCII)')
+                        continue
+                    item_mods.append(0)
+                    item_keys.append(_c_key_literal(ch))
+                else:
                     a = table.get(ch)
                     if not a:
                         warn.append(f'Line {n}: layout {layout} cannot type "{ch}"')
                         continue
                     mod = 0x02 if a[1] == 1 else (0x40 if a[1] == 2 else 0)
-                    k = a[0]
-                    k_val = "'\\''" if k == "'" else ("'\\\\'" if k == "\\" else f"'{k}'")
                     item_mods.append(mod)
-                    item_keys.append(k_val)
-                else:
-                    k_val = "'\\''" if ch == "'" else ("'\\\\'" if ch == "\\" else f"'{ch}'")
-                    item_mods.append(0)
-                    item_keys.append(k_val)
+                    item_keys.append(_c_key_literal(a[0]))
             if cmd == "STRINGLN":
                 item_mods.append(0)
                 item_keys.append("KEY_RETURN")
@@ -718,7 +967,7 @@ def convert(src: str, layout: str = "us", key_delay: int = 2, boot_delay: int = 
             repeat_count = 1
             if len(parts) > 1 and parts[-1].isdigit():
                 try:
-                    repeat_count = int(parts[-1]) or 1
+                    repeat_count = max(1, int(parts[-1]))
                 except ValueError:
                     pass
                 parts = parts[:-1]
@@ -731,17 +980,23 @@ def convert(src: str, layout: str = "us", key_delay: int = 2, boot_delay: int = 
                     combo_key = KEYS[u]
                 elif re.match(r"^F([1-9]|1[0-2])$", u):
                     combo_key = f"KEY_{u}"
-                elif len(tok) == 1 and re.match(r"[a-zA-Z0-9]", tok):
-                    if table is not None and tok in table:
-                        combo_key = f"'{table[tok][0]}'"
-                        if table[tok][1] == 1:
-                            combo_mod |= 0x02
-                        if table[tok][1] == 2:
-                            combo_mod |= 0x40
+                elif len(tok) == 1 and 0x21 <= ord(tok) <= 0x7E:
+                    if tok.isalpha():
+                        if table is not None and tok in table:
+                            a = table[tok]
+                            combo_key = _c_key_literal(a[0])
+                            if a[1] == 1:
+                                combo_mod |= 0x02
+                            if a[1] == 2:
+                                combo_mod |= 0x40
+                        else:
+                            combo_key = _c_key_literal(tok.lower())
+                            if "A" <= tok <= "Z":
+                                combo_mod |= 0x02
                     else:
-                        combo_key = f"'{tok.lower()}'"
-                        if "A" <= tok <= "Z":
-                            combo_mod |= 0x02
+                        # Digits/symbols in shortcuts use their physical US key
+                        # position without the layout's Shift/AltGr level.
+                        combo_key = _c_key_literal(tok)
                 else:
                     warn.append(f'Line {n}: unknown key "{tok}"')
             if combo_key or combo_mod:
@@ -752,13 +1007,12 @@ def convert(src: str, layout: str = "us", key_delay: int = 2, boot_delay: int = 
                 continue
 
         if item_mods:
+            if default_delay > 0:
+                item_mods.append(0xFE)
+                item_keys.append(hex_byte(default_delay))
             mods.extend(item_mods)
             keys.extend(item_keys)
-            last_count = len(item_mods)
-            if default_delay > 0:
-                mods.append(0xFE)
-                keys.append(hex_byte(min(default_delay, 255)))
-                last_count += 1
+            last_action = (list(item_mods), list(item_keys))
 
     empty = not mods
     mods_str = "0x00" if empty else ", ".join(
@@ -785,6 +1039,7 @@ void runPayload() {{
     uint8_t mod = PAYLOAD_MODS[i];
     uint16_t key = PAYLOAD_KEYS[i];
     if (mod == 0xFE) {{
+      Keyboard_releaseAll();
       delay((uint8_t)key);
     }} else {{
       if (mod & 0x01) Keyboard_press(KEY_LEFT_CTRL);
@@ -806,11 +1061,13 @@ void runPayload() {{
       delay({key_delay});
     }}
   }}
+  Keyboard_releaseAll();
 }}
 
 void setup() {{
   USBInit();
   delay({boot_delay});
+  Keyboard_releaseAll();
   runPayload();
 }}
 
@@ -1137,10 +1394,51 @@ class App(tk.Tk):
         self._fw_path: Path | None = None  # last successful compile
         self._fw_script_hash: str | None = None
         self._poll_ms = 1000  # faster while waiting for BOOT after compile
+        self._poll_inflight = False
+        self._closing = False
+        self._ui_queue: queue.Queue = queue.Queue()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._build()
         self._apply_theme(self.theme_var.get())
+        self.after(20, self._drain_ui_queue)
         self.after(200, self._first_launch_check)
         self.after(400, self._poll_device)
+
+    # ------------------------------------------------------------------
+    # Thread-safe UI marshalling (Tk must only be touched on the main thread)
+    # ------------------------------------------------------------------
+
+    def _post(self, fn) -> None:
+        if not self._closing:
+            self._ui_queue.put(fn)
+
+    def _drain_ui_queue(self) -> None:
+        if self._closing:
+            return
+        try:
+            for _ in range(100):
+                fn = self._ui_queue.get_nowait()
+                try:
+                    fn()
+                except Exception:
+                    pass
+        except queue.Empty:
+            pass
+        except Exception:
+            pass
+        if not self._closing:
+            self.after(20, self._drain_ui_queue)
+
+    def _on_close(self) -> None:
+        self._closing = True
+        try:
+            self.quit()
+        except Exception:
+            pass
+        try:
+            self.destroy()
+        except Exception:
+            pass
 
     def _build(self) -> None:
         self._style = ttk.Style(self)
@@ -1476,17 +1774,26 @@ class App(tk.Tk):
     def _log(self, msg: str) -> None:
         def ap() -> None:
             self.log.configure(state="normal")
-            self.log.insert(tk.END, msg.rstrip() + "\n")
+            self.log.insert(tk.END, str(msg).rstrip() + "\n")
             self.log.see(tk.END)
             self.log.configure(state="disabled")
 
-        self.after(0, ap)
+        self._post(ap)
 
     def _set_status(self, s: str) -> None:
-        self.after(0, lambda: self.status_var.set(s))
+        self._post(lambda: self.status_var.set(s))
 
     def _set_progress(self, v: float) -> None:
-        self.after(0, lambda: self.progress_var.set(v))
+        self._post(lambda: self.progress_var.set(v))
+
+    def _show_error(self, title: str, msg: str) -> None:
+        self._post(lambda: messagebox.showerror(title, msg))
+
+    def _show_info(self, title: str, msg: str) -> None:
+        self._post(lambda: messagebox.showinfo(title, msg))
+
+    def _show_warning(self, title: str, msg: str) -> None:
+        self._post(lambda: messagebox.showwarning(title, msg))
 
 
     def _save_auto_upload(self) -> None:
@@ -1504,28 +1811,37 @@ class App(tk.Tk):
         self.runtime_var.set(f"RUNTIME {detail}")
 
     def _poll_device(self) -> None:
+        if self._closing or self._poll_inflight:
+            return
+        self._poll_inflight = True
+
         def work() -> None:
             try:
                 ok, msg = bootloader_present()
             except Exception as e:
                 ok, msg = False, f"detect error: {e}"
-            label = f"● BOOT {msg}" if ok else f"○ {msg}"
-            self.after(0, lambda m=label: self.device_var.set(m))
-            # Auto-upload on rising edge of BOOT detection
-            if ok and not self._was_boot:
-                self._was_boot = True
-                self.after(0, lambda m=msg: self._log(f"BOOT detected: {m}"))
-                if self.auto_upload_var.get() and not self._busy:
-                    self.after(100, self._auto_upload_trigger)
-            elif not ok:
-                if self._was_boot:
-                    self.after(0, lambda: self._log("BOOT device gone"))
-                self._was_boot = False
-            # Faster poll while we have firmware ready and wait for BOOT
-            interval = 500 if (self._firmware_ready() and self.auto_upload_var.get()) else self._poll_ms
-            self.after(interval, self._poll_device)
+            self._post(lambda: self._on_poll_result(ok, msg))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _on_poll_result(self, ok: bool, msg: str) -> None:
+        self._poll_inflight = False
+        if self._closing:
+            return
+        label = f"● BOOT {msg}" if ok else f"○ {msg}"
+        self.device_var.set(label)
+        if ok and not self._was_boot:
+            self._was_boot = True
+            self._log(f"BOOT detected: {msg}")
+            if self.auto_upload_var.get() and not self._busy:
+                self.after(100, self._auto_upload_trigger)
+        elif not ok:
+            if self._was_boot:
+                self._log("BOOT device gone")
+            self._was_boot = False
+        # Faster poll while we have firmware ready and wait for BOOT
+        interval = 500 if (self._firmware_ready() and self.auto_upload_var.get()) else self._poll_ms
+        self.after(interval, self._poll_device)
 
     def _auto_upload_trigger(self) -> None:
         """Called on rising edge of BOOT detection when AUTO-UPLOAD is on."""
@@ -1547,11 +1863,19 @@ class App(tk.Tk):
             self._set_status("● BOOT → upload")
             self.upload()
 
-    def _script_hash(self) -> str:
+    def _script_key(self) -> str:
         src = self.script.get("1.0", tk.END)
-        key = f"{src}|{self.layout_var.get()}|{self.key_delay.get()}|{self.boot_delay.get()}"
-        import hashlib
+        try:
+            kd, bd = int(self.key_delay.get()), int(self.boot_delay.get())
+        except Exception:
+            kd, bd = 2, 500
+        return f"{src}|{self.layout_var.get()}|{kd}|{bd}"
+
+    def _hash_key(self, key: str) -> str:
         return hashlib.sha256(key.encode("utf-8", errors="replace")).hexdigest()
+
+    def _script_hash(self) -> str:
+        return self._hash_key(self._script_key())
 
     def _firmware_ready(self) -> bool:
         if not self._fw_path or not Path(self._fw_path).is_file():
@@ -1651,7 +1975,7 @@ class App(tk.Tk):
 
 
     def install_drivers(self) -> None:
-        """Install USB drivers for CH552 bootloader (Windows: Zadig, Linux: udev)."""
+        """Install USB drivers for CH552 bootloader (Windows: Zadig, Linux: udev, macOS: libusb)."""
         def work() -> None:
             try:
                 if sys.platform == "win32":
@@ -1659,15 +1983,62 @@ class App(tk.Tk):
                 elif sys.platform.startswith("linux"):
                     self._install_drivers_linux()
                 else:
-                    self.after(0, lambda: messagebox.showinfo(
-                        "Drivers",
-                        "On macOS install libusb with:\n  brew install libusb\nthen restart the app.",
-                    ))
+                    self._install_drivers_macos()
             except Exception as e:
                 self._log(f"Driver install error: {e}")
-                self.after(0, lambda: messagebox.showerror("Drivers", f"Driver install failed:\n{e}"))
+                self._show_error("Drivers", f"Driver install failed:\n{e}")
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _install_drivers_macos(self) -> None:
+        """macOS needs no vendor driver; only libusb + pyusb for USB access."""
+        lib = _find_libusb()
+        if lib:
+            msg = (
+                "libusb is already available:\n"
+                f"  {lib}\n\n"
+                "No CH552 driver is needed on macOS.\n"
+                "Put the CH552 in BOOT mode and press Upload."
+            )
+            self._set_status("Drivers ready (libusb found)")
+            self._show_info("Drivers", msg)
+            return
+        brew = shutil.which("brew")
+        if not brew:
+            msg = (
+                "macOS needs libusb to talk to the CH552 bootloader.\n\n"
+                "Install Homebrew (https://brew.sh), then run:\n"
+                "  brew install libusb\n\n"
+                "Also install pyusb:\n"
+                "  pip3 install pyusb"
+            )
+            self._set_status("libusb missing")
+            self._show_info("Drivers", msg)
+            return
+        self._set_status("Installing libusb via Homebrew…")
+        self._log("Running: brew install libusb")
+        p = subprocess.run(
+            [brew, "install", "libusb"],
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        out = ((p.stdout or "") + (p.stderr or "")).strip()
+        if out:
+            self._log(out)
+        if p.returncode == 0:
+            self._set_status("libusb installed")
+            self._show_info(
+                "Drivers",
+                "libusb installed with Homebrew.\nRestart the app, then Upload.",
+            )
+        else:
+            self._set_status("libusb install failed")
+            self._show_error(
+                "Drivers",
+                "Homebrew could not install libusb. See log.\n\n"
+                "Run manually:  brew install libusb",
+            )
 
     def _install_drivers_windows(self) -> None:
         """Download Zadig if needed and launch it elevated."""
@@ -1688,13 +2059,13 @@ class App(tk.Tk):
                 self._log(f"Saved {zadig} ({len(data)} bytes)")
             except Exception as e:
                 self._log(f"Download failed: {e}")
-                self.after(0, lambda: messagebox.showerror(
+                self._show_error(
                     "Drivers",
                     "Could not download Zadig.\n\n"
                     "Download it manually from:\nhttps://zadig.akeo.ie/\n\n"
                     "Then: Options → List All Devices → select the BOOT device\n"
                     "(VID 4348 or 1A86, PID 55E0) → install WinUSB or libusb-win32.",
-                ))
+                )
                 self._set_status("Driver download failed")
                 return
 
@@ -1714,7 +2085,7 @@ class App(tk.Tk):
         except Exception:
             subprocess.Popen([str(zadig)], cwd=str(drivers_dir))
 
-        self.after(0, lambda: messagebox.showinfo(
+        self._show_info(
             "Install drivers",
             "Zadig is opening.\n\n"
             "1. Put the CH552 in BOOT mode (hold BOOT while plugging USB).\n"
@@ -1722,50 +2093,57 @@ class App(tk.Tk):
             "3. Select the device with VID 4348 or 1A86 and PID 55E0.\n"
             "4. Choose WinUSB (or libusb-win32) and click Install / Replace Driver.\n\n"
             "When done, close Zadig and press Upload.",
-        ))
+        )
         self._set_status("Install driver in Zadig, then Upload")
 
     def _install_drivers_linux(self) -> None:
         """Install udev rules for CH552 bootloader access."""
         rules = (
-            'SUBSYSTEM=="usb", ATTR{idVendor}=="4348", ATTR{idProduct}=="55e0", MODE="0666"\n'
-            'SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="55e0", MODE="0666"\n'
+            'SUBSYSTEM=="usb", ATTRS{idVendor}=="4348", ATTRS{idProduct}=="55e0", MODE="0666"\n'
+            'SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55e0", MODE="0666"\n'
         )
-        rule_path = Path("/etc/udev/rules.d/99-ch552-ducky.rules")
+        rule_path = Path("/etc/udev/rules.d/99-ch55x.rules")
         script = TOOLS / "drivers" / "install_udev.sh"
         self._set_status("Installing udev rules…")
         self._log("Installing udev rules for CH552…")
 
-        # Prefer the existing script; otherwise write rules via pkexec
+        pkexec = shutil.which("pkexec")
+        manual = (
+            "Could not install udev rules (cancelled, no permission, or pkexec missing).\n\n"
+            "Run manually:\n"
+            "  sudo bash tools/drivers/install_udev.sh"
+        )
+        if not pkexec:
+            self._set_status("udev install needs pkexec")
+            self._show_warning("Drivers", manual)
+            return
         try:
             if script.is_file():
-                rc = subprocess.call(["pkexec", "bash", str(script)], timeout=60)
+                rc = subprocess.call([pkexec, "bash", str(script)], timeout=60)
             else:
-                # Write temp file then copy with pkexec
-                tmp = Path(tempfile.gettempdir()) / "99-ch552-ducky.rules"
+                tmp = Path(tempfile.gettempdir()) / "99-ch55x.rules"
                 tmp.write_text(rules, encoding="utf-8")
                 rc = subprocess.call(
-                    ["pkexec", "bash", "-c",
-                     f"cp '{tmp}' '{rule_path}' && udevadm control --reload-rules && udevadm trigger"],
+                    [
+                        pkexec,
+                        "bash",
+                        "-c",
+                        f"cp '{tmp}' '{rule_path}' && udevadm control --reload-rules && udevadm trigger",
+                    ],
                     timeout=60,
                 )
             if rc == 0:
                 self._set_status("Drivers (udev) installed")
-                self.after(0, lambda: messagebox.showinfo(
+                self._show_info(
                     "Drivers",
                     "udev rules installed.\nUnplug and replug the CH552 in BOOT mode.",
-                ))
+                )
             else:
                 self._set_status("udev install cancelled/failed")
-                self.after(0, lambda: messagebox.showwarning(
-                    "Drivers",
-                    "Could not install udev rules (cancelled or no permission).\n\n"
-                    "Run manually:\n"
-                    "  sudo bash tools/drivers/install_udev.sh",
-                ))
+                self._show_warning("Drivers", manual)
         except Exception as e:
             self._log(str(e))
-            self.after(0, lambda: messagebox.showerror("Drivers", str(e)))
+            self._show_error("Drivers", str(e))
 
 
     def install_toolchain(self, then_mark: bool = False) -> None:
@@ -1778,16 +2156,19 @@ class App(tk.Tk):
                 self._log(out.strip())
             self._log(f"setup exit {rc}")
             self._set_progress(100 if rc == 0 else 0)
-            if rc == 0:
-                self.cfg["setup_done"] = True
-                save_config(self.cfg)
-                self._set_status("Toolchain ready")
-                self.after(0, lambda: messagebox.showinfo("Setup", "Toolchain installed."))
-            else:
-                self._set_status("Setup failed")
-                self.after(0, lambda: messagebox.showerror("Setup", "Toolchain install failed. See log."))
+            self._post(lambda: self._on_toolchain_done(rc))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _on_toolchain_done(self, rc: int) -> None:
+        if rc == 0:
+            self.cfg["setup_done"] = True
+            save_config(self.cfg)
+            self._set_status("Toolchain ready")
+            messagebox.showinfo("Setup", "Toolchain installed.")
+        else:
+            self._set_status("Setup failed")
+            messagebox.showerror("Setup", "Toolchain install failed. See log.")
 
     def detect(self) -> None:
         lines = []
@@ -1799,6 +2180,9 @@ class App(tk.Tk):
         if sys.platform.startswith("linux"):
             ok_lx, msg_lx = _bootloader_linux_sysfs()
             lines.append(f"sysfs: {msg_lx}")
+        if sys.platform == "darwin":
+            ok_mc, msg_mc = _bootloader_macos_ioreg()
+            lines.append(f"IORegistry: {msg_mc}")
         ok, msg = bootloader_present()
         label = f"● BOOT {msg}" if ok else f"○ {msg}"
         self.device_var.set(label)
@@ -1813,7 +2197,10 @@ class App(tk.Tk):
                 "Bootloader not found.\n\n"
                 "1. Hold BOOT\n"
                 "2. Plug USB / reset\n"
-                "3. Windows: Zadig → PID 55E0 → libusb-win32\n\n"
+                "3. Install USB access:\n"
+                "   Windows: Zadig → PID 55E0 → libusb-win32\n"
+                "   Linux:   sudo bash tools/drivers/install_udev.sh\n"
+                "   macOS:   brew install libusb\n\n"
                 + "\n".join(lines),
             )
 
@@ -1852,9 +2239,6 @@ class App(tk.Tk):
         self._schedule_highlight()
         self._schedule_live_check()
         self._update_tip()
-        # Autocomplete after letter
-        if event and event.keysym in ("period",) or (event and len(event.keysym) == 1):
-            pass
 
     def _schedule_highlight(self) -> None:
         if self._highlight_job:
@@ -1903,7 +2287,6 @@ class App(tk.Tk):
             idx = text.index(tk.INSERT)
         except Exception:
             return
-        ch = text.get(idx) if False else None
         # check char before cursor
         try:
             prev = text.get(f"{idx}-1c")
@@ -1969,9 +2352,16 @@ class App(tk.Tk):
                 col += 1
             n += 1
 
+    def _after_script_changed(self) -> None:
+        self._update_runtime()
+        self._highlight_all()
+        self._live_check()
+        self._update_tip()
+
     def _live_check(self) -> None:
         src = self.script.get("1.0", tk.END)
-        errors, warnings = validate_script(src)
+        kd, bd = self._delay_values()
+        errors, warnings = collect_issues(src, self.layout_var.get(), kd, bd)
         parts = []
         if errors:
             parts.append(f"{len(errors)} error(s)")
@@ -2040,12 +2430,12 @@ class App(tk.Tk):
             if word:
                 text.delete(f"insert-{len(word)}c", tk.INSERT)
             text.insert(tk.INSERT, snippet)
-            # SNIPPETS already have real newlines in dict - fix
+            self._after_script_changed()
             return
         if word:
             text.delete(f"insert-{len(word)}c", tk.INSERT)
         text.insert(tk.INSERT, choice if choice.isupper() or choice in DS_KEYWORDS else choice)
-        self._highlight_all()
+        self._after_script_changed()
 
     def _show_ac_list(self, matches: list, word: str) -> None:
         if self._ac_win and self._ac_win.winfo_exists():
@@ -2058,7 +2448,7 @@ class App(tk.Tk):
         lb = tk.Listbox(
             win,
             height=min(10, len(matches)),
-            font=("Consolas", 11),
+            font=_mono_font(self, 11),
             bg=t["panel"],
             fg=t["fg"],
             selectbackground=t["accent"],
@@ -2107,8 +2497,7 @@ class App(tk.Tk):
         self.script.edit_separator()
         self.script.insert(tk.INSERT, body)
         self.script.edit_separator()
-        self._highlight_all()
-        self._update_runtime()
+        self._after_script_changed()
 
     def show_templates_menu(self) -> None:
         menu = tk.Menu(self, tearoff=0)
@@ -2133,8 +2522,7 @@ class App(tk.Tk):
         self.script.delete("1.0", tk.END)
         self.script.insert("1.0", body)
         self.script.edit_separator()
-        self._highlight_all()
-        self._update_runtime()
+        self._after_script_changed()
         self._log(f"Template: {name}")
 
     def new_with_template(self) -> None:
@@ -2265,8 +2653,7 @@ class App(tk.Tk):
             return True
 
         def find_next(_e=None):
-            # move past current hit
-            self.script.mark_set(tk.INSERT, self.script.index(tk.INSERT) + " +1c")
+            # INSERT is already at the end of the current hit (or at the cursor).
             _do_find(from_insert=True)
             return "break"
 
@@ -2285,7 +2672,8 @@ class App(tk.Tk):
                     self.script.delete(ranges[0], ranges[1])
                     self.script.insert(ranges[0], repl_var.get())
                     self.script.edit_separator()
-                    self._highlight_all()
+                    self.script.mark_set(tk.INSERT, ranges[0])
+                    self._after_script_changed()
             except Exception:
                 pass
             find_next()
@@ -2295,18 +2683,20 @@ class App(tk.Tk):
             if not needle:
                 return
             content = self.script.get("1.0", tk.END)
+            replacement = repl_var.get()
             if not case_var.get():
-                # simple case-insensitive replace
-                import re as _re
-                new_content, n = _re.subn(_re.escape(needle), repl_var.get(), content, flags=_re.IGNORECASE)
+                pattern = re.compile(re.escape(needle), re.IGNORECASE)
+                new_content, n = pattern.subn(lambda _m: replacement, content)
             else:
-                new_content, n = content.replace(needle, repl_var.get()), content.count(needle)
+                n = content.count(needle)
+                new_content = content.replace(needle, replacement)
             if n:
                 self.script.edit_separator()
                 self.script.delete("1.0", tk.END)
-                self.script.insert("1.0", new_content.rstrip("\n") + ("\n" if content.endswith("\n") else ""))
+                self.script.insert("1.0", new_content)
                 self.script.edit_separator()
-                self._highlight_all()
+                _clear_hits()
+                self._after_script_changed()
                 self._set_status(f"Replaced {n} occurrence(s)")
             else:
                 self._set_status("Nothing to replace")
@@ -2354,7 +2744,11 @@ class App(tk.Tk):
         )
         if not path:
             return
-        Path(path).write_text(self.script.get("1.0", tk.END), encoding="utf-8")
+        try:
+            Path(path).write_text(self.script.get("1.0", tk.END), encoding="utf-8")
+        except OSError as e:
+            self._show_error("Save", f"Could not save script:\n{e}")
+            return
         self._log(f"Saved {path}")
         self._set_status("Script saved")
 
@@ -2366,14 +2760,19 @@ class App(tk.Tk):
         )
         if not dest:
             return
-        ino = self._ino_text()
-        script_src = self.script.get("1.0", tk.END)
-        with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("payload.txt", script_src)
-            z.writestr("payload/payload.ino", ino)
-            z.writestr("README.txt", f"DuckyCH552 source export\nVersion {APP_VERSION}\nLayout: {self.layout_var.get()}\n")
+        ino, script_src, layout = self._snapshot_ino()
+        try:
+            with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr("payload.txt", script_src)
+                z.writestr("payload/payload.ino", ino)
+                z.writestr(
+                    "README.txt",
+                    f"DuckyCH552 source export\nVersion {APP_VERSION}\nLayout: {layout}\n",
+                )
+        except OSError as e:
+            self._show_error("Export", f"Could not write zip:\n{e}")
+            return
         self._log(f"Source zip: {dest}")
-        self._set_status("Source export done")
         self._set_status(f"● Exported {Path(dest).name}")
 
     def export_firmware_only(self) -> None:
@@ -2384,17 +2783,20 @@ class App(tk.Tk):
         if not dest_dir:
             return
         dest_dir = Path(dest_dir)
+        ino, _src, _layout = self._snapshot_ino()
 
         def work() -> None:
+            work_dir = None
+            ok = False
             try:
                 self._set_status("Export compile…")
                 self._set_progress(10)
-                ino = self._ino_text()
                 work_dir = Path(tempfile.mkdtemp(prefix="ch552_exp_"))
                 sketch = work_dir / "payload"
                 sketch.mkdir()
                 (sketch / "payload.ino").write_text(ino, encoding="utf-8")
-                attach_hid_keyboard_library(sketch)
+                if not attach_hid_keyboard_library(sketch):
+                    self._log("WARNING: HidKeyboard src not found under arduino-data")
                 out = work_dir / "out"
                 rc, out_txt = run_python_script(
                     COMPILE_SCRIPT, [str(sketch), "--out", str(out)], timeout=300
@@ -2403,20 +2805,30 @@ class App(tk.Tk):
                     self._log(out_txt.strip())
                 if rc != 0:
                     self._set_status("Export compile failed")
-                    self.after(0, lambda: messagebox.showerror("Export", "Compile failed"))
+                    self._show_error("Export", "Compile failed. See log.")
                     return
                 saved = []
-                for p in out.rglob("*"):
+                for p in sorted(out.rglob("*")):
                     if p.is_file() and p.suffix.lower() in (".hex", ".bin", ".elf"):
                         target = dest_dir / p.name
                         shutil.copy2(p, target)
                         saved.append(str(target))
-                self._set_progress(100)
-                self._set_status("Firmware export done")
-                self._log("Exported: " + ", ".join(saved))
+                if not saved:
+                    self._set_status("Export failed: no firmware produced")
+                    self._show_error("Export", "Compile produced no firmware files.")
+                    return
+                ok = True
                 self._set_status("● Firmware exported")
+                self._log("Exported: " + ", ".join(saved))
+            except Exception as e:
+                self._set_status("Export failed")
+                self._log(f"Export error: {e}")
+                self._show_error("Export", str(e))
             finally:
-                self._set_progress(0)
+                if work_dir is not None:
+                    shutil.rmtree(work_dir, ignore_errors=True)
+                if not ok:
+                    self._set_progress(0)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -2431,17 +2843,20 @@ class App(tk.Tk):
         )
         if not dest:
             return
+        ino, script_src, layout = self._snapshot_ino()
 
         def work() -> None:
+            work_dir = None
+            ok = False
             try:
                 self._set_status("Export compile…")
                 self._set_progress(10)
-                ino = self._ino_text()
                 work_dir = Path(tempfile.mkdtemp(prefix="ch552_exp_"))
                 sketch = work_dir / "payload"
                 sketch.mkdir()
                 (sketch / "payload.ino").write_text(ino, encoding="utf-8")
-                attach_hid_keyboard_library(sketch)
+                if not attach_hid_keyboard_library(sketch):
+                    self._log("WARNING: HidKeyboard src not found under arduino-data")
                 out = work_dir / "out"
                 rc, out_txt = run_python_script(
                     COMPILE_SCRIPT, [str(sketch), "--out", str(out)], timeout=300
@@ -2450,38 +2865,39 @@ class App(tk.Tk):
                     self._log(out_txt.strip())
                 if rc != 0:
                     self._set_status("Export compile failed")
-                    self.after(0, lambda: messagebox.showerror("Export", "Compile failed"))
+                    self._show_error("Export", "Compile failed. See log.")
                     return
-                script_src = self.script.get("1.0", tk.END)
                 with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
                     z.writestr("payload.txt", script_src)
                     z.writestr("payload/payload.ino", ino)
                     z.writestr(
                         "README.txt",
-                        f"DuckyCH552 full export\nVersion {APP_VERSION}\nLayout: {self.layout_var.get()}\n"
+                        f"DuckyCH552 full export\nVersion {APP_VERSION}\nLayout: {layout}\n"
                         "Flash the .hex/.bin from firmware/ with the device in BOOT mode.\n",
                     )
-                    for p in out.rglob("*"):
+                    for p in sorted(out.rglob("*")):
                         if p.is_file():
                             z.write(p, arcname=f"firmware/{p.name}")
-                self._set_progress(100)
-                self._set_status("Export done")
-                self._log(f"Exported {dest}")
+                ok = True
                 self._set_status(f"● Exported {Path(dest).name}")
+                self._log(f"Exported {dest}")
+            except Exception as e:
+                self._set_status("Export failed")
+                self._log(f"Export error: {e}")
+                self._show_error("Export", str(e))
             finally:
-                self._set_progress(0)
+                if work_dir is not None:
+                    shutil.rmtree(work_dir, ignore_errors=True)
+                if not ok:
+                    self._set_progress(0)
 
         threading.Thread(target=work, daemon=True).start()
-
 
     def check_script(self) -> None:
         self._update_runtime()
         src = self.script.get("1.0", tk.END)
-        errors, warnings = validate_script(src)
-        _, conv_warn = convert(
-            src, self.layout_var.get(), int(self.key_delay.get()), int(self.boot_delay.get())
-        )
-        warnings = warnings + [w for w in conv_warn if w not in warnings]
+        kd, bd = self._delay_values()
+        errors, warnings = collect_issues(src, self.layout_var.get(), kd, bd)
         lines = []
         if errors:
             lines.append("Errors:")
@@ -2491,6 +2907,7 @@ class App(tk.Tk):
             lines.extend(f"  • {w}" for w in warnings)
         if not errors and not warnings:
             self._set_status("● Script OK")
+            self._log("Script check: OK")
         else:
             messagebox.showwarning("Script check", "\n".join(lines))
 
@@ -2498,35 +2915,61 @@ class App(tk.Tk):
         path = filedialog.askopenfilename(filetypes=[("Text", "*.txt"), ("All", "*.*")])
         if not path:
             return
+        try:
+            content = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            self._show_error("Open", f"Could not open file:\n{e}")
+            return
         self.script.edit_separator()
         self.script.delete("1.0", tk.END)
-        self.script.insert("1.0", Path(path).read_text(encoding="utf-8", errors="replace"))
+        self.script.insert("1.0", content)
         self.script.edit_separator()
+        self._after_script_changed()
+        self._set_status(f"Opened {Path(path).name}")
+        self._log(f"Opened {path}")
 
     def save_ino(self) -> None:
-        src = self.script.get("1.0", tk.END)
-        ino, warn = convert(
-            src, self.layout_var.get(), int(self.key_delay.get()), int(self.boot_delay.get())
-        )
-        for w in warn:
-            self._log("warn: " + w)
+        ino, _src, _layout = self._snapshot_ino()
         path = filedialog.asksaveasfilename(defaultextension=".ino", filetypes=[("Arduino", "*.ino")])
         if path:
-            Path(path).write_text(ino, encoding="utf-8")
+            try:
+                Path(path).write_text(ino, encoding="utf-8")
+            except OSError as e:
+                self._show_error("Save", f"Could not save .ino:\n{e}")
+                return
             self._log(f"Saved {path}")
+            self._set_status(f"Saved {Path(path).name}")
 
-    def _ino_text(self) -> str:
+    def _delay_values(self) -> tuple[int, int]:
+        try:
+            kd = int(self.key_delay.get())
+        except Exception:
+            kd = 2
+        try:
+            bd = int(self.boot_delay.get())
+        except Exception:
+            bd = 500
+        return max(0, min(1000, kd)), max(0, min(10000, bd))
+
+    def _snapshot_ino(self) -> tuple[str, str, str]:
+        """Main-thread snapshot of editor state: (ino, script, layout)."""
         src = self.script.get("1.0", tk.END)
-        ino, warn = convert(
-            src, self.layout_var.get(), int(self.key_delay.get()), int(self.boot_delay.get())
-        )
+        layout = self.layout_var.get()
+        kd, bd = self._delay_values()
+        ino, warn = convert(src, layout, kd, bd)
         for w in warn:
             self._log("warn: " + w)
-        return ino
+        return ino, src, layout
+
+    def _snapshot_build(self) -> tuple[str, str]:
+        ino, src, layout = self._snapshot_ino()
+        kd, bd = self._delay_values()
+        return ino, self._hash_key(f"{src}|{layout}|{kd}|{bd}")
 
     def _validate_before_build(self) -> bool:
         src = self.script.get("1.0", tk.END)
-        errors, warnings = validate_script(src)
+        kd, bd = self._delay_values()
+        errors, warnings = collect_issues(src, self.layout_var.get(), kd, bd)
         if errors:
             messagebox.showerror("Script check", "Fix errors first:\n\n" + "\n".join(errors))
             return False
@@ -2537,63 +2980,86 @@ class App(tk.Tk):
             ):
                 return False
         if not toolchain_ready():
-            messagebox.showwarning("Toolchain", "Install the compiler first (Settings).")
+            if messagebox.askyesno(
+                "Toolchain",
+                "Compiler tools are not installed yet.\n\n"
+                "Install arduino-cli + CH55xDuino now? (needs internet)",
+            ):
+                self.install_toolchain()
             return False
         return True
 
-    def _run_compile(self) -> Path | None:
-        """Convert + compile. Returns firmware path or None. Call from worker thread."""
-        self._set_progress(5)
-        self._set_status("Convert…")
-        ino = self._ino_text()
-        self._set_progress(15)
-        work_dir = Path(tempfile.mkdtemp(prefix="ch552_up_"))
-        sketch = work_dir / "payload"
-        sketch.mkdir()
-        (sketch / "payload.ino").write_text(ino, encoding="utf-8")
-        if not attach_hid_keyboard_library(sketch):
-            self._log("WARNING: HidKeyboard src not found under arduino-data – compile may fail")
-        else:
-            self._log("Attached HidKeyboard library into sketch")
-        out = work_dir / "out"
-        self._set_status("Compile…")
-        self._set_progress(30)
-        rc, out_txt = run_python_script(
-            COMPILE_SCRIPT, [str(sketch), "--out", str(out)], timeout=300
-        )
-        if out_txt.strip():
-            self._log(out_txt.strip())
-        if rc != 0:
+    def _remember_firmware(self, dest: Path, script_hash: str) -> None:
+        self._fw_path = dest
+        self._fw_script_hash = script_hash
+
+    def _run_compile(self, ino: str, script_hash: str) -> Path | None:
+        """Compile the given .ino. Returns firmware path or None. Call from worker thread."""
+        work_dir = None
+        try:
+            self._set_progress(15)
+            work_dir = Path(tempfile.mkdtemp(prefix="ch552_up_"))
+            sketch = work_dir / "payload"
+            sketch.mkdir()
+            (sketch / "payload.ino").write_text(ino, encoding="utf-8")
+            if not attach_hid_keyboard_library(sketch):
+                self._log("WARNING: HidKeyboard src not found under arduino-data – compile may fail")
+            else:
+                self._log("Attached HidKeyboard library into sketch")
+            out = work_dir / "out"
+            self._set_status("Compile…")
+            self._set_progress(30)
+            rc, out_txt = run_python_script(
+                COMPILE_SCRIPT, [str(sketch), "--out", str(out)], timeout=300
+            )
+            if out_txt.strip():
+                self._log(out_txt.strip())
+            if rc != 0:
+                self._set_status("Compile failed")
+                self._set_progress(0)
+                return None
+            bins = sorted(out.rglob("*.bin"))
+            hexs = sorted(out.rglob("*.hex"))
+            fw = bins[0] if bins else (hexs[0] if hexs else None)
+            if fw is None:
+                self._log(f"No firmware; files: {[str(p) for p in out.rglob('*')]}")
+                self._set_status("No binary")
+                self._set_progress(0)
+                return None
+            # Keep a stable copy so temp cleanup / later flash still works
+            keep = TOOLS / "last_build"
+            keep.mkdir(parents=True, exist_ok=True)
+            dest = keep / fw.name
+            shutil.copy2(fw, dest)
+            self._post(lambda d=dest, h=script_hash: self._remember_firmware(d, h))
+            self._log(f"Firmware ready: {dest}")
+            self._set_progress(70)
+            return dest
+        except Exception as e:
+            self._log(f"Compile error: {e}")
             self._set_status("Compile failed")
             self._set_progress(0)
             return None
-        bins = list(out.rglob("*.bin"))
-        hexs = list(out.rglob("*.hex"))
-        fw = bins[0] if bins else (hexs[0] if hexs else None)
-        if fw is None:
-            self._log(f"No firmware; files: {list(out.rglob('*'))}")
-            self._set_status("No binary")
-            return None
-        # Keep a stable copy so temp cleanup / later flash still works
-        keep = TOOLS / "last_build"
-        keep.mkdir(parents=True, exist_ok=True)
-        dest = keep / fw.name
-        shutil.copy2(fw, dest)
-        self._fw_path = dest
-        self._fw_script_hash = self._script_hash()
-        self._log(f"Firmware ready: {dest}")
-        self._set_progress(70)
-        return dest
+        finally:
+            if work_dir is not None:
+                shutil.rmtree(work_dir, ignore_errors=True)
 
     def _run_flash(self, fw_path: Path) -> bool:
         """Flash given firmware. Call from worker thread. Returns success."""
-        self._set_status("Flashing… 80%")
         self._set_progress(80)
         self._log(f"Flashing {fw_path}")
-        self._log("Device must be in BOOT mode (hold boot, plug USB / reset).")
+        ok, msg = bootloader_present()
+        if not ok:
+            self._log(f"BOOT check: {msg}")
+            self._log("Not flashing: put the CH552 in BOOT mode (hold BOOT or magnet while plugging USB), then press Upload.")
+            self._set_status("○ Not in BOOT mode")
+            self._set_progress(0)
+            return False
+        self._set_status("Flashing… 80%")
+        self._log(f"BOOT ready: {msg}")
         fw_s = str(fw_path)
         if FLASH_SCRIPT.is_file():
-            rc2, out2 = run_python_script(FLASH_SCRIPT, [fw_s], timeout=120)
+            rc2, out2 = run_python_script(FLASH_SCRIPT, [fw_s], timeout=90)
         else:
             rc2, out2 = 1, "flash_firmware.py missing"
         if out2.strip():
@@ -2604,7 +3070,7 @@ class App(tk.Tk):
         if rc2 != 0 and FLASHER.is_file():
             self._log("arduino-cli upload failed, trying pyusb flasher")
             self._set_progress(92)
-            rc2, out2 = run_python_script(FLASHER, [fw_s], timeout=120)
+            rc2, out2 = run_python_script(FLASHER, [fw_s], timeout=90)
             if out2.strip():
                 self._log(out2.strip())
             self._log(f"pyusb flash exit {rc2}")
@@ -2765,35 +3231,48 @@ class App(tk.Tk):
             messagebox.showerror("Open", str(e))
 
 
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        state = "disabled" if busy else "normal"
+        for btn in (getattr(self, "upload_btn", None), getattr(self, "compile_btn", None)):
+            if btn is None:
+                continue
+            try:
+                btn.configure(state=state)
+            except Exception:
+                pass
+
+    def _save_build_settings(self) -> None:
+        kd, bd = self._delay_values()
+        self.cfg["layout"] = self.layout_var.get()
+        self.cfg["key_delay"] = kd
+        self.cfg["boot_delay"] = bd
+        save_config(self.cfg)
+
     def compile_only(self) -> None:
         """Compile payload and keep firmware ready for BOOT auto-flash or UPLOAD."""
         if self._busy:
             return
         if not self._validate_before_build():
             return
-        self._busy = True
-        self.upload_btn.configure(state="disabled")
-        try:
-            self.compile_btn.configure(state="disabled")
-        except Exception:
-            pass
-        self.cfg["layout"] = self.layout_var.get()
-        self.cfg["key_delay"] = int(self.key_delay.get())
-        self.cfg["boot_delay"] = int(self.boot_delay.get())
-        save_config(self.cfg)
+        ino, script_hash = self._snapshot_build()
+        auto_upload = bool(self.auto_upload_var.get())
+        self._save_build_settings()
+        self._set_busy(True)
 
         def work() -> None:
             try:
-                fw = self._run_compile()
+                self._set_status("Compiling…")
+                self._set_progress(10)
+                fw = self._run_compile(ino, script_hash)
                 if fw is None:
                     self._set_status("Compile failed")
-                    self.after(0, lambda: messagebox.showerror("Compile", "Compile failed. See log."))
+                    self._show_error("Compile", "Compile failed. See log.")
                     return
                 self._set_progress(100)
-                if self.auto_upload_var.get():
-                    self._set_status("Compiled, waiting for BOOT")
-                    self._log("Compiled, waiting for BOOT")
-                    ok, _ = bootloader_present()
+                if auto_upload:
+                    ok, msg = bootloader_present()
+                    self._log(f"BOOT check: {msg}")
                     if ok:
                         self._log("BOOT present, flashing")
                         if self._run_flash(fw):
@@ -2802,20 +3281,22 @@ class App(tk.Tk):
                         else:
                             self._set_progress(0)
                             self._set_status("Flash failed")
-                            self.after(
-                                0,
-                                lambda: messagebox.showerror(
-                                    "Upload",
-                                    "Flash failed. Is the chip in BOOT mode (magnet on USB while plugging in)? Check drivers. See log.",
-                                ),
+                            self._show_error(
+                                "Upload",
+                                "Flash failed. Is the chip in BOOT mode (magnet on USB while plugging in)? Check drivers. See log.",
                             )
+                    else:
+                        self._set_progress(100)
+                        self._set_status("Compiled, waiting for BOOT")
+                        self._log("Compiled, waiting for BOOT (auto-upload armed)")
                 else:
                     self._set_status("Compiled, press Upload")
                     self._log("Compiled, press Upload to flash")
+            except Exception as e:
+                self._log(f"Compile error: {e}")
+                self._show_error("Compile", str(e))
             finally:
-                self._busy = False
-                self.after(0, lambda: self.upload_btn.configure(state="normal"))
-                self.after(0, lambda: self.compile_btn.configure(state="normal"))
+                self._post(lambda: self._set_busy(False))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -2827,8 +3308,7 @@ class App(tk.Tk):
             self._set_status("No firmware, press Compile first")
             return
         fw = Path(self._fw_path)  # type: ignore[arg-type]
-        self._busy = True
-        self.upload_btn.configure(state="disabled")
+        self._set_busy(True)
 
         def work() -> None:
             try:
@@ -2838,16 +3318,15 @@ class App(tk.Tk):
                 else:
                     self._set_progress(0)
                     self._set_status("Flash failed")
-                    self.after(
-                        0,
-                        lambda: messagebox.showerror(
-                            "Upload",
-                            "Flash failed. Is the chip in BOOT mode (magnet on USB while plugging in)? Check drivers. See log.",
-                        ),
+                    self._show_error(
+                        "Upload",
+                        "Flash failed. Is the chip in BOOT mode (magnet on USB while plugging in)? Check drivers. See log.",
                     )
+            except Exception as e:
+                self._log(f"Flash error: {e}")
+                self._show_error("Upload", str(e))
             finally:
-                self._busy = False
-                self.after(0, lambda: self.upload_btn.configure(state="normal"))
+                self._post(lambda: self._set_busy(False))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -2861,21 +3340,26 @@ class App(tk.Tk):
             return
         if not self._validate_before_build():
             return
-
-        self._busy = True
-        self.upload_btn.configure(state="disabled")
-        self.cfg["layout"] = self.layout_var.get()
-        self.cfg["key_delay"] = int(self.key_delay.get())
-        self.cfg["boot_delay"] = int(self.boot_delay.get())
-        save_config(self.cfg)
+        ino, script_hash = self._snapshot_build()
+        self._save_build_settings()
+        self._set_busy(True)
 
         def work() -> None:
             try:
                 self._log("Convert → compile → flash")
-                fw = self._run_compile()
+                self._set_status("Compiling…")
+                self._set_progress(10)
+                fw = self._run_compile(ino, script_hash)
                 if fw is None:
                     self._set_status("Compile failed")
-                    self.after(0, lambda: messagebox.showerror("Upload", "Compile failed. See log."))
+                    self._show_error("Upload", "Compile failed. See log.")
+                    return
+                ok, msg = bootloader_present()
+                self._log(f"BOOT check: {msg}")
+                if not ok:
+                    self._set_progress(100)
+                    self._set_status("Compiled, waiting for BOOT")
+                    self._log("Compiled. Put the CH552 in BOOT mode, then press Upload again (or keep auto-upload on).")
                     return
                 if self._run_flash(fw):
                     self._set_progress(100)
@@ -2883,16 +3367,15 @@ class App(tk.Tk):
                 else:
                     self._set_progress(0)
                     self._set_status("Flash failed")
-                    self.after(
-                        0,
-                        lambda: messagebox.showerror(
-                            "Upload",
-                            "Flash failed. Is the chip in BOOT mode (magnet on USB while plugging in)? Check drivers. See log.",
-                        ),
+                    self._show_error(
+                        "Upload",
+                        "Flash failed. Is the chip in BOOT mode (magnet on USB while plugging in)? Check drivers. See log.",
                     )
+            except Exception as e:
+                self._log(f"Upload error: {e}")
+                self._show_error("Upload", str(e))
             finally:
-                self._busy = False
-                self.after(0, lambda: self.upload_btn.configure(state="normal"))
+                self._post(lambda: self._set_busy(False))
 
         threading.Thread(target=work, daemon=True).start()
 

@@ -116,6 +116,18 @@ case "$OBJ" in
 		;;
 esac
 
+# Portable in-place sed: GNU sed, BSD/macOS sed and busybox sed all differ on -i.
+_sed_inplace() {
+	_expr=$1
+	_file=$2
+	_tmp="${_file}.sdcc_tmp.$$"
+	if sed "$_expr" "$_file" > "$_tmp" 2>/dev/null; then
+		mv "$_tmp" "$_file" 2>/dev/null || rm -f "$_tmp"
+	else
+		rm -f "$_tmp"
+	fi
+}
+
 if [ -f "${REL}" ]; then
 	CSEG_STR=$(grep -o 'A CSEG size [0-9A-Fa-f]\+' "${REL}" 2>/dev/null | head -1)
 	if [ -n "$CSEG_STR" ]; then
@@ -123,8 +135,7 @@ if [ -f "${REL}" ]; then
 		CSEG_DEC_VAL=$(printf '%d' "0x${CSEG_HEX_VAL}" 2>/dev/null || echo 0)
 		if [ $((CSEG_DEC_VAL % 2)) -eq 1 ]; then
 			CSEG_ADDED_HEX_VAL=$(printf '%X' $((CSEG_DEC_VAL + 1)))
-			sed -i'' -e "s/${CSEG_STR}/A CSEG size ${CSEG_ADDED_HEX_VAL}/g" "${REL}" 2>/dev/null || \
-			sed -i -e "s/${CSEG_STR}/A CSEG size ${CSEG_ADDED_HEX_VAL}/g" "${REL}" 2>/dev/null || true
+			_sed_inplace "s/${CSEG_STR}/A CSEG size ${CSEG_ADDED_HEX_VAL}/g" "${REL}"
 		fi
 	fi
 	GSINIT_STR=$(grep -o 'A GSINIT size [0-9A-Fa-f]\+' "${REL}" 2>/dev/null | head -1)
@@ -133,14 +144,12 @@ if [ -f "${REL}" ]; then
 		GSINIT_DEC_VAL=$(printf '%d' "0x${GSINIT_HEX_VAL}" 2>/dev/null || echo 0)
 		if [ $((GSINIT_DEC_VAL % 2)) -eq 1 ]; then
 			GSINIT_ADDED_HEX_VAL=$(printf '%X' $((GSINIT_DEC_VAL + 1)))
-			sed -i'' -e "s/${GSINIT_STR}/A GSINIT size ${GSINIT_ADDED_HEX_VAL}/g" "${REL}" 2>/dev/null || \
-			sed -i -e "s/${GSINIT_STR}/A GSINIT size ${GSINIT_ADDED_HEX_VAL}/g" "${REL}" 2>/dev/null || true
+			_sed_inplace "s/${GSINIT_STR}/A GSINIT size ${GSINIT_ADDED_HEX_VAL}/g" "${REL}"
 		fi
 	fi
 	case "${REL}" in
 		*main.c*)
-			sed -i'' -e "s/A GSFINAL size 3/A GSFINAL size 4/g" "${REL}" 2>/dev/null || \
-			sed -i -e "s/A GSFINAL size 3/A GSFINAL size 4/g" "${REL}" 2>/dev/null || true
+			_sed_inplace "s/A GSFINAL size 3/A GSFINAL size 4/g" "${REL}"
 			;;
 	esac
 fi

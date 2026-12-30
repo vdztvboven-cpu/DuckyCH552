@@ -16,6 +16,8 @@ Requires: pyusb + a libusb backend (and on Windows, Zadig libusb-win32/WinUSB dr
 from __future__ import annotations
 
 import argparse
+import ctypes.util
+import os
 import struct
 import sys
 import time
@@ -23,6 +25,7 @@ import time
 try:
     import usb.core
     import usb.util
+    import usb.backend.libusb1 as _libusb1
 except ImportError:
     print("ERROR: pyusb is required.  pip install pyusb", file=sys.stderr)
     sys.exit(2)
@@ -53,9 +56,52 @@ CHIP_NAMES = {
 class FlashError(Exception):
     pass
 
+def _libusb_backend():
+    """Return a libusb1 backend, looking in Homebrew/MacPorts/system paths."""
+    try:
+        be = _libusb1.get_backend()
+        if be is not None:
+            return be
+    except Exception:
+        pass
+    candidates = []
+    found = ctypes.util.find_library("usb-1.0")
+    if found:
+        candidates.append(found)
+    if sys.platform == "darwin":
+        candidates += [
+            "/opt/homebrew/lib/libusb-1.0.dylib",
+            "/usr/local/lib/libusb-1.0.dylib",
+            "/opt/local/lib/libusb-1.0.dylib",
+        ]
+    elif sys.platform.startswith("linux"):
+        candidates += [
+            "libusb-1.0.so.0",
+            "libusb-1.0.so",
+            "/usr/lib/x86_64-linux-gnu/libusb-1.0.so.0",
+            "/usr/lib/aarch64-linux-gnu/libusb-1.0.so.0",
+            "/usr/lib64/libusb-1.0.so.0",
+            "/usr/lib/libusb-1.0.so.0",
+        ]
+    for cand in candidates:
+        if os.path.isabs(cand) and not os.path.exists(cand):
+            continue
+        try:
+            be = _libusb1.get_backend(find_library=lambda _n, c=cand: c)
+            if be is not None:
+                return be
+        except Exception:
+            continue
+    return None
+
+
 def load_firmware(path: str) -> bytes:
     """Load raw .bin or Intel HEX (.hex) into a contiguous byte blob from address 0."""
-    raw = open(path, "rb").read()
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError as e:
+        raise FlashError(f"Cannot read {path}: {e}") from e
     # Intel HEX is text; if file looks like hex records, parse it
     try:
         text = raw.decode("ascii")
@@ -103,10 +149,42 @@ def load_firmware(path: str) -> bytes:
 
 
 def find_device():
+    be = _libusb_backend()
+    last_err = None
     for vid in VIDS:
-        dev = usb.core.find(idVendor=vid, idProduct=PID)
+        try:
+            dev = usb.core.find(idVendor=vid, idProduct=PID, backend=be)
+        except Exception as e:
+            last_err = e
+            # NoBackend / backend errors should be reported instead of
+            # silently pretending the device is absent.
+            if "NoBackend" in type(e).__name__ or "backend" in str(e).lower():
+                raise FlashError(
+                    "No USB backend for pyusb. Install libusb:\n"
+                    "  Linux:  sudo apt install libusb-1.0-0\n"
+                    "  macOS:  brew install libusb\n"
+                    "  Windows: install libusb-win32/WinUSB via Zadig"
+                ) from e
+            continue
         if dev is not None:
             return dev
+    if be is None:
+        # Try the default lookup path as a last resort.
+        try:
+            for vid in VIDS:
+                dev = usb.core.find(idVendor=vid, idProduct=PID)
+                if dev is not None:
+                    return dev
+        except Exception as e:
+            last_err = e
+        raise FlashError(
+            "No USB backend for pyusb (libusb not found).\n"
+            "  Linux:  sudo apt install libusb-1.0-0\n"
+            "  macOS:  brew install libusb\n"
+            "  Windows: install libusb-win32/WinUSB via Zadig"
+        )
+    if last_err is not None and "NoBackend" in type(last_err).__name__:
+        raise FlashError(str(last_err))
     return None
 
 
@@ -116,7 +194,13 @@ def claim(dev):
             dev.detach_kernel_driver(0)
     except (usb.core.USBError, NotImplementedError):
         pass
-    dev.set_configuration()
+    try:
+        dev.set_configuration()
+    except usb.core.USBError:
+        # Already configured (common when the kernel/OS configured it on
+        # macOS or after a previous run) - keep the active configuration.
+        if dev.get_active_configuration() is None:
+            raise
     cfg = dev.get_active_configuration()
     intf = cfg[(0, 0)]
     usb.util.claim_interface(dev, intf.bInterfaceNumber)
@@ -200,16 +284,25 @@ def main(argv=None):
     ap.add_argument("--erase", action="store_true", help="Erase only")
     args = ap.parse_args(argv)
 
-    dev = find_device()
+    try:
+        dev = find_device()
+    except FlashError as e:
+        print(f"USB backend error: {e}", file=sys.stderr)
+        return 1
     if dev is None:
         print("No CH55x bootloader found (VID 4348/1A86 PID 55E0).", file=sys.stderr)
         print("Put the chip in BOOT mode and install libusb driver (Zadig on Windows).", file=sys.stderr)
         return 1
 
+    iface = None
     try:
-        claim(dev)
+        iface = claim(dev)
     except Exception as e:
         print(f"Failed to claim device: {e}", file=sys.stderr)
+        try:
+            usb.util.dispose_resources(dev)
+        except Exception:
+            pass
         return 1
 
     try:
@@ -250,6 +343,11 @@ def main(argv=None):
         print(f"\nFlash failed: {e}", file=sys.stderr)
         return 1
     finally:
+        if iface is not None:
+            try:
+                usb.util.release_interface(dev, iface)
+            except Exception:
+                pass
         try:
             usb.util.dispose_resources(dev)
         except Exception:

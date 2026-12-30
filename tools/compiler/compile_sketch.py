@@ -63,8 +63,14 @@ def ensure_sdcc_patch() -> None:
     for target in tools_root.glob("*/wrapper/sdcc.sh"):
         try:
             if target.read_bytes() != patch.read_bytes():
-                shutil.copy2(patch, target)
+                shutil.copyfile(patch, target)
                 print(f"Applied sdcc.sh patch → {target}", flush=True)
+            # Always make sure the upstream/patch file is executable; a 644
+            # sdcc.sh makes the toolchain fail with "permission denied".
+            mode = target.stat().st_mode
+            if not mode & 0o111:
+                target.chmod(mode | 0o755)
+                print(f"Fixed sdcc.sh permissions → {target}", flush=True)
         except OSError as e:
             print(f"Could not patch {target}: {e}", file=sys.stderr, flush=True)
 
