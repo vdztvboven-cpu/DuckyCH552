@@ -88,7 +88,7 @@ jobs:
         include:
           - os: macos-15-intel
             arch: x64
-          - os: macos-15
+          - os: macos-26
             arch: arm64
     runs-on: ${{ matrix.os }}
     steps:
