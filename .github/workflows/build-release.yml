@@ -81,16 +81,8 @@ jobs:
           path: dist/DuckyCH552
           if-no-files-found: error
 
-  macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15-intel
-            arch: x64
-          - os: macos-26
-            arch: arm64
-    runs-on: ${{ matrix.os }}
+  macos-x64:
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -101,7 +93,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install pyinstaller pyusb
           python -c "import tkinter; print('tkinter OK')"
-      - name: Build .app
+      - name: Build .app (x64)
         run: |
           python -m PyInstaller --noconfirm --onefile --windowed --name DuckyCH552 \
             --add-data "tools:tools" \
@@ -117,19 +109,61 @@ jobs:
             --hidden-import=tkinter.filedialog --hidden-import=tkinter.font \
             --hidden-import=tkinter.messagebox --hidden-import=tkinter.scrolledtext \
             ducky_ch552.py
-      - name: Zip .app
+      - name: Zip .app (x64)
         run: |
           cd dist
-          ditto -c -k --keepParent "DuckyCH552.app" "../DuckyCH552-macos-${{ matrix.arch }}.zip"
+          ditto -c -k --keepParent "DuckyCH552.app" "../DuckyCH552-macos-x64.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: DuckyCH552-macos-${{ matrix.arch }}
-          path: DuckyCH552-macos-${{ matrix.arch }}.zip
+          name: DuckyCH552-macos-x64
+          path: DuckyCH552-macos-x64.zip
+          if-no-files-found: error
+
+  macos-arm64:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller pyusb
+          python -c "import tkinter; print('tkinter OK')"
+      - name: Build .app (arm64)
+        run: |
+          python -m PyInstaller --noconfirm --onefile --windowed --name DuckyCH552 \
+            --add-data "tools:tools" \
+            --add-data "_payload:_payload" \
+            --hidden-import=usb --hidden-import=usb.core --hidden-import=usb.util \
+            --hidden-import=usb.backend.libusb1 \
+            --hidden-import=urllib --hidden-import=urllib.request --hidden-import=urllib.error \
+            --hidden-import=urllib.parse --hidden-import=http --hidden-import=http.client \
+            --hidden-import=ssl --hidden-import=tarfile --hidden-import=zipfile \
+            --hidden-import=platform --hidden-import=json --hidden-import=threading \
+            --hidden-import=tempfile \
+            --hidden-import=tkinter --hidden-import=tkinter.ttk \
+            --hidden-import=tkinter.filedialog --hidden-import=tkinter.font \
+            --hidden-import=tkinter.messagebox --hidden-import=tkinter.scrolledtext \
+            ducky_ch552.py
+      - name: Zip .app (arm64)
+        run: |
+          cd dist
+          ditto -c -k --keepParent "DuckyCH552.app" "../DuckyCH552-macos-arm64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DuckyCH552-macos-arm64
+          path: DuckyCH552-macos-arm64.zip
           if-no-files-found: error
 
   release:
-    needs: [windows, linux, macos]
+    # Do not block the release on the arm64 macOS runner, which can sit in
+    # GitHub's queue for a long time; it attaches its zip when it finishes.
+    needs: [windows, linux, macos-x64]
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - name: Download artifacts
@@ -145,7 +179,6 @@ jobs:
           cp artifacts/DuckyCH552-linux/DuckyCH552 release/DuckyCH552-linux
           chmod +x release/DuckyCH552-linux
           cp artifacts/DuckyCH552-macos-x64/DuckyCH552-macos-x64.zip release/
-          cp artifacts/DuckyCH552-macos-arm64/DuckyCH552-macos-arm64.zip release/
           ls -la release/
 
       - name: Resolve version
@@ -177,6 +210,20 @@ jobs:
             release/DuckyCH552-windows.exe
             release/DuckyCH552-linux
             release/DuckyCH552-macos-x64.zip
-            release/DuckyCH552-macos-arm64.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  attach-macos-arm64:
+    needs: [release, macos-arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download arm64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: DuckyCH552-macos-arm64
+          path: arm64
+      - name: Attach arm64 zip to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh release upload "$TAG" arm64/DuckyCH552-macos-arm64.zip --clobber --repo "$GITHUB_REPOSITORY"
